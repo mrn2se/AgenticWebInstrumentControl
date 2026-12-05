@@ -99,18 +99,44 @@ pub async fn set_port_power(
 
 /// Why the device currently on `hub`'s `port` should be protected, from a
 /// fresh enumeration — `None` for an empty port or a device safe to switch.
+///
+/// On a USB 3 hub the port's peer is looked at too: a SuperSpeed device (a
+/// USB 3 disk, say) enumerates only on the hub's SuperSpeed half, and
+/// switching the port cuts it as well (see [`write_sysfs_disable`]).
 pub async fn attached_protection(hub_id: &DeviceId, port: u8) -> Result<Option<String>> {
-    let mut path = hub_id.port_path.clone();
-    path.push(port);
-    let devices = nusb::list_devices().await.map_err(UsbError::Enumeration)?;
-    Ok(devices
-        .into_iter()
-        .find(|d| d.busnum() == hub_id.bus && d.port_chain() == path.as_slice())
-        .and_then(|d| crate::protect::derived_protection(&d)))
+    let mut slots = vec![(hub_id.clone(), port)];
+    if let Some((peer_hub, peer_port)) =
+        peer_port(Path::new(SYSFS_USB_DEVICES), &hub_id.to_string(), port)
+    {
+        if let Ok(peer_id) = DeviceId::from_str(&peer_hub) {
+            slots.push((peer_id, peer_port));
+        }
+    }
+    let devices: Vec<_> = nusb::list_devices()
+        .await
+        .map_err(UsbError::Enumeration)?
+        .collect();
+    Ok(slots.iter().find_map(|(hub, port)| {
+        let mut path = hub.port_path.clone();
+        path.push(*port);
+        devices
+            .iter()
+            .find(|d| d.busnum() == hub.bus && d.port_chain() == path.as_slice())
+            .and_then(crate::protect::derived_protection)
+    }))
 }
 
 /// Root of the kernel's USB device tree in sysfs.
-const SYSFS_USB_DEVICES: &str = "/sys/bus/usb/devices";
+pub(crate) const SYSFS_USB_DEVICES: &str = "/sys/bus/usb/devices";
+
+/// The port on the other half of a USB 3 hub that shares a connector, and so
+/// VBUS, with `hub`'s `port`: the target of the kernel's `peer` link, e.g.
+/// `("4-4.4", 2)` for `("3-4.4", 2)`. `None` for a hub without a companion.
+pub(crate) fn peer_port(root: &Path, hub: &str, port: u8) -> Option<(String, u8)> {
+    let link = std::fs::read_link(sysfs_port_dir(root, hub, port).join("peer")).ok()?;
+    let (peer_hub, number) = link.file_name()?.to_str()?.rsplit_once("-port")?;
+    Some((peer_hub.to_string(), number.parse().ok()?))
+}
 
 /// Switches a port through the kernel's per-port `disable` attribute
 /// (Linux >= 6.0): `…/<hub>:<config>.0/<hub>-port<N>/disable`, `1` = off.
@@ -123,24 +149,43 @@ const SYSFS_USB_DEVICES: &str = "/sys/bus/usb/devices";
 /// `0000 off` the whole time. `uhubctl --nosysfs` reproduces exactly that;
 /// plain `uhubctl`, which uses this attribute, does not. Going through sysfs
 /// asks the kernel to do it, so the kernel's view and the hardware agree.
+///
+/// **A USB 3 hub is two hubs** sharing one VBUS per connector: a USB 2 half
+/// (e.g. `3-4.4`) and a SuperSpeed half on another bus (`4-4.4`). The kernel
+/// links each port to its counterpart with a `peer` symlink. The hub cuts
+/// VBUS only once *both* halves have the port off — verified on this bench
+/// (RTS5411): disabling `3-4.4-port4` alone dropped the device from the bus
+/// but its power LED stayed lit; disabling `4-4.4-port4` as well cut it.
+/// uhubctl does the same. So the peer is switched together with the port.
 fn write_sysfs_disable(root: &Path, hub: &str, port: u8, on: bool) -> io::Result<()> {
-    std::fs::write(
-        sysfs_disable_path(root, hub, port),
-        if on { "0" } else { "1" },
-    )
+    let value = if on { "0" } else { "1" };
+    let port_dir = sysfs_port_dir(root, hub, port);
+    std::fs::write(port_dir.join("disable"), value)?;
+    // `<port>/peer` exists only on hubs with a companion; following the link
+    // reaches the companion port's own `disable`.
+    let peer = port_dir.join("peer").join("disable");
+    match std::fs::write(&peer, value) {
+        Ok(()) => tracing::debug!(hub, port, on, "peer port switched too"),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => tracing::warn!(
+            hub, port, %err, peer = %peer.display(),
+            "cannot switch the USB3/USB2 peer port: this hub keeps VBUS on until \
+             both halves are off, so the device may stay powered"
+        ),
+    }
+    Ok(())
 }
 
 /// A hub's port attributes live under its interface, `<hub>:<config>.0`.
 /// Hubs have a single interface; the configuration is read rather than
 /// assumed, defaulting to `1` (every hub on this bench) if unreadable.
-fn sysfs_disable_path(root: &Path, hub: &str, port: u8) -> PathBuf {
+fn sysfs_port_dir(root: &Path, hub: &str, port: u8) -> PathBuf {
     let config = std::fs::read_to_string(root.join(hub).join("bConfigurationValue"))
         .ok()
         .and_then(|v| v.trim().parse::<u8>().ok())
         .unwrap_or(1);
     root.join(format!("{hub}:{config}.0"))
         .join(format!("{hub}-port{port}"))
-        .join("disable")
 }
 
 /// Reads back a port's current status without changing it. Reading is
@@ -200,12 +245,32 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&attr).unwrap(), "0", "on = enable");
     }
 
+    /// A USB 3 hub: the USB 2 half's port links to its SuperSpeed peer, and
+    /// both must be switched, or the hub keeps VBUS on.
+    #[test]
+    fn the_superspeed_peer_port_is_switched_together() {
+        let root = fake_sysfs(Some("1"));
+        let peer = root.path().join("4-3.4:1.0/4-3.4-port2");
+        std::fs::create_dir_all(&peer).unwrap();
+        std::fs::write(peer.join("disable"), "0").unwrap();
+        std::os::unix::fs::symlink(&peer, root.path().join("3-3.4:1.0/3-3.4-port2/peer")).unwrap();
+
+        assert_eq!(
+            peer_port(root.path(), "3-3.4", 2),
+            Some(("4-3.4".to_string(), 2))
+        );
+        assert_eq!(peer_port(root.path(), "3-3.4", 3), None);
+
+        write_sysfs_disable(root.path(), "3-3.4", 2, false).unwrap();
+        assert_eq!(std::fs::read_to_string(peer.join("disable")).unwrap(), "1");
+        write_sysfs_disable(root.path(), "3-3.4", 2, true).unwrap();
+        assert_eq!(std::fs::read_to_string(peer.join("disable")).unwrap(), "0");
+    }
+
     #[test]
     fn disable_path_follows_the_hubs_actual_configuration() {
         let root = fake_sysfs(Some("2"));
-        assert!(
-            sysfs_disable_path(root.path(), "3-3.4", 2).ends_with("3-3.4:2.0/3-3.4-port2/disable")
-        );
+        assert!(sysfs_port_dir(root.path(), "3-3.4", 2).ends_with("3-3.4:2.0/3-3.4-port2"));
         write_sysfs_disable(root.path(), "3-3.4", 2, false).unwrap();
     }
 

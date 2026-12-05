@@ -8,7 +8,8 @@
 //! fields degrade to `None` rather than failing the whole enumeration — one
 //! unreachable hub should not blank out the rest of the tree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use awic_core::DeviceId;
 use nusb::DeviceInfo;
@@ -123,7 +124,160 @@ pub async fn enumerate() -> crate::error::Result<Vec<BusTopology>> {
         .await
         .map_err(crate::error::UsbError::Enumeration)?
         .collect();
-    Ok(build_forest(infos).await)
+    let buses = build_forest(infos).await;
+    let root = Path::new(crate::power::SYSFS_USB_DEVICES);
+    Ok(fold_companions(buses, |hub, port| {
+        crate::power::peer_port(root, hub, port)
+    }))
+}
+
+fn is_superspeed(node: &TopologyNode) -> bool {
+    node.speed
+        .as_deref()
+        .is_some_and(|s| s.starts_with("Super"))
+}
+
+/// Shows each USB 3 hub once. Linux sees a USB 3 hub as two: a USB 2 half
+/// and a SuperSpeed half on a separate bus, their ports paired one to one by
+/// the kernel's `peer` links. Listing both doubled every hub and offered
+/// four "empty" SuperSpeed ports that are really the same connectors. So the
+/// SuperSpeed half is folded into its USB 2 partner: a device enumerated on
+/// it (a USB 3 disk, say) moves onto the partner's port of the same number,
+/// which switches both halves together (`power::set_port_power`), and the
+/// SuperSpeed hub node itself goes. A SuperSpeed hub with no USB 2 partner
+/// in the tree is left as it is.
+///
+/// `peer` answers [`crate::power::peer_port`]; a parameter so this is
+/// testable without sysfs.
+pub(crate) fn fold_companions(
+    mut buses: Vec<BusTopology>,
+    peer: impl Fn(&str, u8) -> Option<(String, u8)>,
+) -> Vec<BusTopology> {
+    // Every non-SuperSpeed hub: the only valid partners.
+    let mut usb2_hubs = HashSet::new();
+    let mut superspeed_hubs = Vec::new();
+    for bus in &buses {
+        for root in &bus.roots {
+            visit(root, &mut |n| {
+                if n.is_hub {
+                    if is_superspeed(n) {
+                        superspeed_hubs.push((n.device_id.to_string(), n.num_ports));
+                    } else {
+                        usb2_hubs.insert(n.device_id.to_string());
+                    }
+                }
+            });
+        }
+    }
+    // A companion's ports must all pair with the same partner, port for port
+    // (external hubs number both halves alike): anything else is left alone
+    // rather than guessed at.
+    let mut partner: HashMap<String, String> = HashMap::new();
+    for (hub, num_ports) in superspeed_hubs {
+        let peers: Vec<_> = (1..=num_ports.unwrap_or(0))
+            .filter_map(|port| peer(&hub, port).map(|p| (port, p)))
+            .collect();
+        let Some((_, (first, _))) = peers.first() else {
+            continue;
+        };
+        let consistent = peers.iter().all(|(port, (p, n))| p == first && n == port);
+        if consistent && usb2_hubs.contains(first) {
+            partner.insert(hub, first.clone());
+        }
+    }
+    if partner.is_empty() {
+        return buses;
+    }
+
+    let mut companions = Vec::new();
+    for bus in &mut buses {
+        take_companions(&mut bus.roots, &partner, &mut companions);
+    }
+    let mut strays = Vec::new();
+    for companion in companions {
+        graft(companion, &partner, &mut buses, &mut strays);
+    }
+    // A device that found no place is still shown, on its own bus.
+    for stray in strays {
+        let bus = stray.device_id.bus;
+        match buses.iter_mut().find(|b| b.bus == bus) {
+            Some(b) => b.roots.push(stray),
+            None => buses.push(BusTopology {
+                bus,
+                roots: vec![stray],
+            }),
+        }
+    }
+    buses.retain(|b| !b.roots.is_empty());
+    buses.sort_by_key(|b| b.bus);
+    buses
+}
+
+fn visit(node: &TopologyNode, f: &mut impl FnMut(&TopologyNode)) {
+    f(node);
+    for child in &node.children {
+        visit(child, f);
+    }
+}
+
+/// Moves every companion hub (outermost first, with its subtree) out of
+/// `nodes` into `out`.
+fn take_companions(
+    nodes: &mut Vec<TopologyNode>,
+    partner: &HashMap<String, String>,
+    out: &mut Vec<TopologyNode>,
+) {
+    let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(nodes)
+        .into_iter()
+        .partition(|n| partner.contains_key(&n.device_id.to_string()));
+    *nodes = kept;
+    out.extend(taken);
+    for node in nodes.iter_mut() {
+        take_companions(&mut node.children, partner, out);
+    }
+}
+
+/// Puts a companion's children under its partner: nested companions are
+/// folded the same way, anything else becomes the partner's child on the
+/// same port number.
+fn graft(
+    companion: TopologyNode,
+    partner: &HashMap<String, String>,
+    buses: &mut [BusTopology],
+    strays: &mut Vec<TopologyNode>,
+) {
+    let target = &partner[&companion.device_id.to_string()];
+    for child in companion.children {
+        if partner.contains_key(&child.device_id.to_string()) {
+            graft(child, partner, buses, strays);
+            continue;
+        }
+        let port = child.device_id.port_path.last().copied();
+        let hub = buses
+            .iter_mut()
+            .flat_map(|b| b.roots.iter_mut())
+            .find_map(|r| find_mut(r, target));
+        match hub {
+            Some(hub)
+                if !hub
+                    .children
+                    .iter()
+                    .any(|c| c.device_id.port_path.last().copied() == port) =>
+            {
+                hub.children.push(child);
+                hub.children
+                    .sort_by_key(|c| c.device_id.port_path.last().copied().unwrap_or(0));
+            }
+            _ => strays.push(child),
+        }
+    }
+}
+
+fn find_mut<'a>(node: &'a mut TopologyNode, id: &str) -> Option<&'a mut TopologyNode> {
+    if node.device_id.to_string() == id {
+        return Some(node);
+    }
+    node.children.iter_mut().find_map(|c| find_mut(c, id))
 }
 
 /// Builds the forest from an already-collected device list. Split out from
@@ -265,6 +419,90 @@ mod tests {
     /// hardware run instead (SPECIFICATION.md §4.1 has no fixture-friendly
     /// substitute for `nusb::DeviceInfo`, which this crate cannot construct
     /// without a real bus).
+    fn hub_node(bus: u8, path: &[u8], speed: &str, children: Vec<TopologyNode>) -> TopologyNode {
+        TopologyNode {
+            speed: Some(speed.to_string()),
+            is_hub: true,
+            ppps: Some(true),
+            num_ports: Some(4),
+            children,
+            ..leaf(bus, path, 0x0bda, 0x5411)
+        }
+    }
+
+    /// This bench: a VIA hub (3-4 / 4-4) feeding a Realtek hub (3-4.4 /
+    /// 4-4.4), each a USB 2 half on bus 3 and a SuperSpeed half on bus 4.
+    fn bench(superspeed_device: Option<TopologyNode>) -> Vec<BusTopology> {
+        let usb2 = hub_node(
+            3,
+            &[4],
+            "High",
+            vec![hub_node(
+                3,
+                &[4, 4],
+                "High",
+                vec![leaf(3, &[4, 4, 2], 0x2e8a, 0x000c)],
+            )],
+        );
+        let ss = hub_node(
+            4,
+            &[4],
+            "SuperPlus",
+            vec![hub_node(
+                4,
+                &[4, 4],
+                "Super",
+                superspeed_device.into_iter().collect(),
+            )],
+        );
+        vec![
+            BusTopology {
+                bus: 3,
+                roots: vec![usb2],
+            },
+            BusTopology {
+                bus: 4,
+                roots: vec![ss],
+            },
+        ]
+    }
+
+    /// Same-numbered peers between bus 4's halves and bus 3's.
+    fn peers(hub: &str, port: u8) -> Option<(String, u8)> {
+        hub.strip_prefix("4-")
+            .map(|rest| (format!("3-{rest}"), port))
+    }
+
+    #[test]
+    fn the_superspeed_half_of_a_usb3_hub_is_not_listed_twice() {
+        let folded = fold_companions(bench(None), peers);
+        assert_eq!(folded.len(), 1, "bus 4 held only companions: {folded:?}");
+        let via = &folded[0].roots[0];
+        assert_eq!(via.device_id.to_string(), "3-4");
+        assert_eq!(via.children.len(), 1);
+        assert_eq!(via.children[0].device_id.to_string(), "3-4.4");
+        assert_eq!(via.children[0].children.len(), 1);
+    }
+
+    #[test]
+    fn a_superspeed_device_moves_onto_its_usb2_partners_port() {
+        let disk = leaf(4, &[4, 4, 3], 0x0781, 0x5581);
+        let folded = fold_companions(bench(Some(disk)), peers);
+        let realtek = &folded[0].roots[0].children[0];
+        let ports: Vec<_> = realtek
+            .children
+            .iter()
+            .map(|c| c.device_id.to_string())
+            .collect();
+        assert_eq!(ports, vec!["3-4.4.2", "4-4.4.3"]);
+    }
+
+    #[test]
+    fn without_peer_links_nothing_is_folded() {
+        let folded = fold_companions(bench(None), |_, _| None);
+        assert_eq!(folded, bench(None));
+    }
+
     #[test]
     fn parent_key_strips_the_last_port() {
         assert_eq!(parent_key(&(3, vec![3, 4, 2])), Some((3, vec![3, 4])));
