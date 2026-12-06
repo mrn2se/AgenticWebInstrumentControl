@@ -9,14 +9,12 @@ description = "Native Rust drivers for FX2-based instruments (SPEC §2.4, §2.5)
 [dependencies]
 awic-core.workspace = true
 awic-proto.workspace = true
-awic-usb.workspace = true
 nusb.workspace = true
 tokio.workspace = true
 async-trait.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 bytes.workspace = true
-futures.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
