@@ -19,7 +19,7 @@ all**, so the runtime image is a Rust binary, the built frontend, and firmware b
 | Stage | Image | Produces |
 |---|---|---|
 | `web` | `node:22-trixie-slim` | `/web/dist` — Vite production build |
-| `build` | `rust:1.98-slim-trixie` | `/usr/local/bin/awic` |
+| `build` | `rust:1.100-slim-trixie` | `/usr/local/bin/awic` |
 | runtime | `debian:trixie-slim` | binary, `dist/`, firmware blobs |
 
 Runtime packages: `ca-certificates` and `sigrok-firmware-fx2lafw` (blobs only — the library is not

@@ -68,7 +68,7 @@ impl StreamBackpressure {
         // Saturating: a stream that never enqueued anything (or already
         // released it) must not underflow the counter.
         self.unacked_bytes
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
                 Some(cur.saturating_sub(bytes))
             })
             .ok();
