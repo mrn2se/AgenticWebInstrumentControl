@@ -13,7 +13,7 @@ run flags below translate one to one, but only podman is tested.
 
 | Stage | Base | Produces |
 |---|---|---|
-| build | `rust:1.98-slim-trixie` | `/usr/local/bin/awic`, and the TypeScript wire types for the next stage |
+| build | `rust:1.100-slim-trixie` | `/usr/local/bin/awic`, and the TypeScript wire types for the next stage |
 | web | `node:22-trixie-slim` | the web UI, at `/usr/share/awic/dist` |
 | runtime | `debian:trixie-slim` | the two above, plus `sigrok-firmware-fx2lafw`, `ca-certificates` and `fonts-dejavu-core` (labels in PNG views) |
 
