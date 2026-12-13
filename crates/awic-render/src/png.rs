@@ -59,12 +59,17 @@ fn fonts() -> &'static (Arc<usvg::fontdb::Database>, Option<String>) {
 /// opaque white page, as a PNG file.
 pub fn svg_to_png(svg: &str) -> Result<Png, String> {
     let (db, family) = fonts();
+    let font_resolver = usvg::FontdbResolver::new(|| Arc::clone(db));
+    let resolvers = usvg::Resolvers {
+        font: &font_resolver,
+        ..usvg::Resolvers::default()
+    };
     let options = usvg::Options {
         font_family: family.clone().unwrap_or_else(|| "monospace".to_string()),
-        fontdb: Arc::clone(db),
         ..usvg::Options::default()
     };
-    let tree = usvg::Tree::from_str(svg, &options).map_err(|e| format!("bad SVG: {e}"))?;
+    let tree =
+        usvg::Tree::from_str(svg, &options, &resolvers).map_err(|e| format!("bad SVG: {e}"))?;
     let size = tree.size().to_int_size();
     let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height())
         .ok_or_else(|| format!("cannot draw a {}x{} picture", size.width(), size.height()))?;
