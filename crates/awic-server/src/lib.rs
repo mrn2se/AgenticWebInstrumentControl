@@ -15,6 +15,7 @@ pub mod app;
 pub mod auth;
 pub mod backend;
 pub mod backpressure;
+pub mod build_info;
 pub mod cli;
 pub mod decode;
 pub mod dispatch;

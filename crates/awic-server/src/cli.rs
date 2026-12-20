@@ -12,6 +12,7 @@ pub const DEFAULT_CONFIG_PATH: &str = "/etc/awic/awic.toml";
 pub const USAGE: &str = "\
 Usage: awic [OPTIONS]
        awic mcp-stdio [--url URL] [--token TOKEN]
+       awic info
 
 Options:
   -c, --config PATH      Config file (default: $AWIC_CONFIG, else /etc/awic/awic.toml)
@@ -20,7 +21,11 @@ Options:
       --bind ADDR        Shorthand for --set server.bind=ADDR
       --sim              Shorthand for --set sim.enabled=true: a virtual bench
                          (a simulated board and instruments) to try AWIC on
+  -V, --version          Show the version and exit
   -h, --help             Show this help
+
+`awic info` shows the version, commit, build date and where this build's
+license notices and SBOM are published.
 
 Settings are read from the built-in defaults, then the config file, then
 AWIC_<SECTION>__<KEY> environment variables (e.g. AWIC_SERVER__BIND), then
@@ -34,6 +39,10 @@ pub enum Command {
     Serve(ServeArgs),
     /// Print [`USAGE`] and exit.
     Help,
+    /// `--version`: print [`crate::build_info::version_line`] and exit.
+    Version,
+    /// `awic info`: print [`crate::build_info::info_text`] and exit.
+    Info,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -48,6 +57,10 @@ pub struct ServeArgs {
 /// `mcp-stdio` subcommand, which has its own). Accepts `--opt value` and
 /// `--opt=value`.
 pub fn parse(args: &[String]) -> Result<Command, String> {
+    // A subcommand on its own; anywhere else `info` is an unknown argument.
+    if args == ["info"] {
+        return Ok(Command::Info);
+    }
     let mut out = ServeArgs::default();
     let mut i = 0;
     while i < args.len() {
@@ -67,6 +80,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         };
         match flag {
             "-h" | "--help" => return Ok(Command::Help),
+            "-V" | "--version" => return Ok(Command::Version),
             "-c" | "--config" => out.config = Some(PathBuf::from(value("--config")?)),
             "--bind" => out
                 .overrides
@@ -114,7 +128,7 @@ mod tests {
     fn serve(list: &[&str]) -> ServeArgs {
         match parse(&args(list)).unwrap() {
             Command::Serve(serve) => serve,
-            Command::Help => panic!("expected Serve"),
+            other => panic!("expected Serve, got {other:?}"),
         }
     }
 
@@ -163,6 +177,16 @@ mod tests {
         assert!(parse(&args(&["--set", "no-equals"])).is_err());
         assert!(parse(&args(&["--set", "=value"])).is_err());
         assert!(parse(&args(&["--config"])).is_err());
+    }
+
+    #[test]
+    fn version_and_info() {
+        assert_eq!(parse(&args(&["--version"])), Ok(Command::Version));
+        assert_eq!(parse(&args(&["--sim", "-V"])), Ok(Command::Version));
+        assert_eq!(parse(&args(&["info"])), Ok(Command::Info));
+        // Only on its own: anything else with it is a mistake.
+        assert!(parse(&args(&["info", "--sim"])).is_err());
+        assert!(parse(&args(&["--sim", "info"])).is_err());
     }
 
     #[test]

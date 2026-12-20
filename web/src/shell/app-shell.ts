@@ -5,6 +5,7 @@ import { type ErrorEntry, dismissError } from "../store/state";
 import type { ConnectionState } from "../ws/client";
 import type { ThemeChoice } from "./theme";
 import { activationRequests } from "./activation";
+import { REPO_URL, WEB_BUILD, type ServerBuild, describeBuild, noticeLinks } from "../build-info";
 
 const STATUS_LABEL: Record<ConnectionState, string> = {
   connecting: "Connecting…",
@@ -29,7 +30,6 @@ const TAB_BASE = "flex-none whitespace-nowrap rounded-md border px-2.5 py-1.5 te
 const TAB_INACTIVE = "border-transparent text-awic-fg-muted hover:bg-awic-bg hover:text-awic-fg";
 const TAB_ACTIVE = "border-awic-accent bg-awic-accent text-awic-accent-fg";
 
-const REPO_URL = "https://github.com/mrn2se/AgenticWebInstrumentControl";
 const LINK = "text-awic-accent underline hover:opacity-80";
 
 const THEME_BTN_BASE = "rounded-md border px-1.5 py-1 text-xs font-medium transition-colors md:px-2";
@@ -99,10 +99,15 @@ export class AppShell extends HTMLElement {
           Source code and documentation:
           <a class="${LINK}" href="${REPO_URL}" target="_blank" rel="noopener noreferrer">${REPO_URL.replace("https://", "")}</a>
         </p>
-        <p class="m-0 mb-4 text-sm">
+        <p class="m-0 mb-3 text-sm">
           Questions, ideas or problems? Please start a thread in the
           <a class="${LINK}" href="${REPO_URL}/discussions" target="_blank" rel="noopener noreferrer">GitHub Discussions</a>.
         </p>
+        <dl class="m-0 mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sm">
+          <dt class="text-awic-fg-muted">Web UI</dt><dd id="about-web" class="m-0 font-mono text-xs leading-5"></dd>
+          <dt class="text-awic-fg-muted">Server</dt><dd id="about-server" class="m-0 font-mono text-xs leading-5"></dd>
+        </dl>
+        <p id="about-notices" class="m-0 mb-4 flex flex-wrap gap-x-4 text-sm"></p>
         <div class="flex justify-end">
           <button id="about-close" type="button" class="${THEME_BTN_BASE} ${THEME_BTN_INACTIVE}">Close</button>
         </div>
@@ -121,11 +126,61 @@ export class AppShell extends HTMLElement {
     // for free. Its content fills it edge to edge, so a click whose target is
     // the dialog itself landed on the backdrop, and closes it.
     const about = this.requireEl<HTMLDialogElement>("#about");
-    this.requireEl("#about-open").addEventListener("click", () => about.showModal());
+    this.requireEl("#about-open").addEventListener("click", () => {
+      void this.refreshAbout();
+      about.showModal();
+    });
     this.requireEl("#about-close").addEventListener("click", () => about.close());
     about.addEventListener("click", (e) => {
       if (e.target === about) about.close();
     });
+  }
+
+  /**
+   * Fills the About dialog's versions and license links. The server's build
+   * comes from `/api/health` each time it opens (the server may have been
+   * upgraded under an open page); without one (the demo) or if it does not
+   * answer, the links fall back to what the web bundle knows.
+   */
+  private async refreshAbout(): Promise<void> {
+    const hosted = import.meta.env.MODE === "pages";
+    const webEl = this.requireEl("#about-web");
+    const serverEl = this.requireEl("#about-server");
+    webEl.textContent = describeBuild(WEB_BUILD);
+
+    let server: ServerBuild | null = null;
+    const url = this.ctx?.backend.resourceUrl("/api/health") ?? null;
+    if (url === null) {
+      serverEl.textContent = "none (simulated bench in this browser)";
+    } else {
+      serverEl.textContent = "…";
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        server = (await res.json()) as ServerBuild;
+        serverEl.textContent = describeBuild({
+          // A non-release server's crate version is a placeholder: say `dev`, as for the web UI.
+          release: server.release ?? null,
+          commit: server.commit ?? null,
+          buildDate: server.build_date ?? null,
+        });
+      } catch {
+        serverEl.textContent = "unknown (no answer from /api/health)";
+      }
+    }
+
+    const notices = this.requireEl("#about-notices");
+    notices.replaceChildren(
+      ...noticeLinks({ hosted, web: WEB_BUILD, server }).map(({ label, href }) => {
+        const a = document.createElement("a");
+        a.className = LINK;
+        a.href = href;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = label;
+        return a;
+      }),
+    );
   }
 
   /**

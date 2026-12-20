@@ -9,6 +9,11 @@ IMAGE ?= localhost/awic:dev
 # AWIC_<SECTION>__<KEY> environment variables work too (see `awic --help`).
 ARGS ?=
 
+# The commit the About dialog and /api/health report for a local build (CI
+# sets its own, plus the build date and release tag).
+AWIC_COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null)
+export AWIC_COMMIT
+
 # Build the Rust backend
 build:
 	cargo build
