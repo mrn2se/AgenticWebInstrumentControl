@@ -28,3 +28,6 @@ updates:
       - "/web/e2e"
     schedule:
       interval: "weekly"
+      
+  # Enable version updates for GitHub Actions
+  - package-ecosystem: "github-actions"
