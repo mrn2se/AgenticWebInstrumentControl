@@ -27,6 +27,19 @@ async fn main() -> anyhow::Result<()> {
 
     let serve_args = match awic_server::cli::parse(&args) {
         Ok(awic_server::cli::Command::Serve(serve_args)) => serve_args,
+        Ok(awic_server::cli::Command::Version) => {
+            use awic_server::build_info as b;
+            println!("{}", b::version_line(b::RELEASE, b::COMMIT, b::BUILD_DATE));
+            return Ok(());
+        }
+        Ok(awic_server::cli::Command::Info) => {
+            use awic_server::build_info as b;
+            println!(
+                "{}",
+                b::info_text(b::RELEASE, b::COMMIT, b::BUILD_DATE, b::ASSET)
+            );
+            return Ok(());
+        }
         Ok(awic_server::cli::Command::Help) => {
             println!("{}", awic_server::cli::USAGE);
             return Ok(());

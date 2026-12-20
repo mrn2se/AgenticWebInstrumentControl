@@ -20,12 +20,24 @@ use crate::state::AppState;
 #[derive(Serialize)]
 struct HealthResponse {
     version: &'static str,
+    /// The release tag this executable was built for (`v0.2.4`), or `None`
+    /// for any other build, whose `version` is only the crate's placeholder.
+    /// This and the rest: [`crate::build_info`].
+    release: Option<&'static str>,
+    commit: Option<&'static str>,
+    build_date: Option<&'static str>,
+    asset: Option<&'static str>,
     devices: usize,
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    use crate::build_info;
     Json(HealthResponse {
         version: env!("CARGO_PKG_VERSION"),
+        release: build_info::RELEASE,
+        commit: build_info::COMMIT,
+        build_date: build_info::BUILD_DATE,
+        asset: build_info::ASSET,
         devices: state.registry().len(),
     })
 }

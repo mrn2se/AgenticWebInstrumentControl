@@ -146,6 +146,14 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: web/package-lock.json
+      # What the About dialog and /api/health report (web/src/build-info.ts).
+      - name: Build info
+        run: |
+          {
+            echo "AWIC_COMMIT=$GITHUB_SHA"
+            echo "AWIC_BUILD_DATE=$(date -u +%F)"
+            if [ "$GITHUB_EVENT_NAME" = release ]; then echo "AWIC_RELEASE_TAG=$GITHUB_REF_NAME"; fi
+          } >> "$GITHUB_ENV"
       - working-directory: web
         run: npm ci
       - working-directory: web
@@ -207,6 +215,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ env.TARGET }}
+      # What the About dialog and /api/health report (web/src/build-info.ts).
+      - name: Build info
+        run: |
+          {
+            echo "AWIC_COMMIT=$GITHUB_SHA"
+            echo "AWIC_BUILD_DATE=$(date -u +%F)"
+            if [ "$GITHUB_EVENT_NAME" = release ]; then echo "AWIC_RELEASE_TAG=$GITHUB_REF_NAME"; fi
+          } >> "$GITHUB_ENV"
+          echo "AWIC_ASSET=$ASSET" >> "$GITHUB_ENV"
       # The release tag is the version; cargo rejects one that is not semver.
       - name: Set version from release tag
         if: github.event_name == 'release'
@@ -233,6 +250,7 @@ jobs:
           file "$ASSET" | grep -q 'static'
           # It starts on its target (natively or under qemu).
           ${{ matrix.qemu }} "./$ASSET" --help > /dev/null
+          ${{ matrix.qemu }} "./$ASSET" info
           sha256sum "$ASSET"
       - uses: actions/upload-artifact@v7
         with:
