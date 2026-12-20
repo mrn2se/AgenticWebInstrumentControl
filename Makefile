@@ -9,8 +9,9 @@ IMAGE ?= localhost/awic:dev
 # AWIC_<SECTION>__<KEY> environment variables work too (see `awic --help`).
 ARGS ?=
 
-# The commit the About dialog and /api/health report for a local build (CI
-# sets its own, plus the build date and release tag).
+# The commit the About dialog, /api/health and `awic info` report for a local
+# build, passed into the container builds too (CI sets its own, plus the
+# build date and release tag).
 AWIC_COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null)
 export AWIC_COMMIT
 
@@ -26,7 +27,7 @@ test:
 
 # Build the container image
 image:
-	podman build -f Containerfile -t $(IMAGE) .
+	podman build -f Containerfile --build-arg AWIC_COMMIT=$(AWIC_COMMIT) -t $(IMAGE) .
 
 # Run the container with rootless podman
 run: image
@@ -102,7 +103,7 @@ web-install:
 
 # Build the frontend distribution (runs in a container)
 web-build:
-	podman run --rm -v $$PWD/web:/w -w /w node:22-trixie-slim npm run build
+	podman run --rm -e AWIC_COMMIT -v $$PWD/web:/w -w /w node:22-trixie-slim npm run build
 
 # UI smoke test in headless Chromium against a running server (e.g. `make run`
 # in another terminal). Catches layout bugs unit tests cannot see.

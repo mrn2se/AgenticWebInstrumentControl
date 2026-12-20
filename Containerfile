@@ -23,6 +23,9 @@ COPY web/ ./web
 # with --build-arg CARGO_BUILD_JOBS=<n> on a bigger machine.
 ARG CARGO_BUILD_JOBS=4
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
+# The commit `awic info`, /api/health and the About dialog report (the
+# Makefile passes it); empty means unknown.
+ARG AWIC_COMMIT=
 RUN cargo build --release \
  && cargo test --release -p awic-proto export_bindings \
  && test -s web/src/proto/types.ts
@@ -33,6 +36,7 @@ WORKDIR /web
 COPY web/ .
 # Generated wire types from the Rust stage — not in source control.
 COPY --from=build /src/web/src/proto/types.ts ./src/proto/types.ts
+ARG AWIC_COMMIT=
 RUN npm ci && npm run build
 
 # ---- Stage 3: Runtime ----
