@@ -10,14 +10,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 use async_trait::async_trait;
 use awic_core::config::WatcherMode;
 use awic_core::{port_protection, DeviceId, EventBus, PortOverrides, PORT_OVERRIDES_FILE};
 use awic_proto::{
-    Event, UsbChange, UsbLabelResult, UsbPort, UsbPowerResult, UsbProtectResult, UsbTreeNode,
-    UsbTreeResult, PROTOCOL_VERSION,
+    Event, UsbChange, UsbDeviceDetails, UsbInterface, UsbLabelResult, UsbPort, UsbPowerResult,
+    UsbProtectResult, UsbTreeNode, UsbTreeResult, PROTOCOL_VERSION,
 };
 use awic_usb::{TopologyNode, UsbError, UsbEvent};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -61,12 +61,20 @@ pub async fn forward_usb_events(mut rx: UnboundedReceiver<UsbEvent>, events: Eve
 /// The oscilloscope appears twice because it re-enumerates across its firmware upload.
 /// `0925:3881` is the fx2lafw logic analyzer *and* the oscilloscope in logic-switch position
 /// (SPEC §5.1) — an instrument either way.
-const KNOWN_INSTRUMENTS: &[(u16, u16)] = &[(0x04b4, 0x602a), (0x1d50, 0x608e), (0x0925, 0x3881)];
+const KNOWN_INSTRUMENTS: &[(u16, u16, &str)] = &[
+    (0x04b4, 0x602a, "Oscilloscope"),
+    (0x1d50, 0x608e, "Oscilloscope"),
+    (0x0925, 0x3881, "Logic analyzer"),
+];
+
+/// The name of the device last seen on each `(hub, port)`.
+type LastSeen = HashMap<(String, u8), String>;
 
 pub struct RealUsbController {
     /// Session file holding the user's lock/unlock choices (SPEC §4.4).
     state_file: PathBuf,
     overrides: RwLock<PortOverrides>,
+    last_seen: Mutex<LastSeen>,
 }
 
 impl RealUsbController {
@@ -79,6 +87,7 @@ impl RealUsbController {
         Self {
             state_file,
             overrides: RwLock::new(overrides),
+            last_seen: Mutex::default(),
         }
     }
 
@@ -116,11 +125,15 @@ impl UsbController for RealUsbController {
         }
 
         let overrides = self.overrides();
-        let roots = buses
+        let mut roots: Vec<UsbTreeNode> = buses
             .iter()
             .flat_map(|bus| bus.roots.iter())
             .map(|node| to_wire(node, &overrides, &empty_power))
             .collect();
+        let mut last_seen = self.last_seen.lock().expect("last-seen lock poisoned");
+        for root in &mut roots {
+            note_last_seen(root, &mut last_seen);
+        }
         Ok(UsbTreeResult { roots })
     }
 
@@ -285,6 +298,7 @@ fn to_wire(
                     non_switchable_reason: hardware_limit.or_else(|| protection.clone()),
                     protection,
                     device: child.map(|c| Box::new(to_wire(c, overrides, empty_power))),
+                    last_device: None,
                 }
             })
             .collect()
@@ -303,6 +317,56 @@ fn to_wire(
         ppps: node.ppps,
         is_instrument: is_instrument(id),
         ports,
+        details: Some(Box::new(details_to_wire(node))),
+    }
+}
+
+fn details_to_wire(node: &TopologyNode) -> UsbDeviceDetails {
+    let d = &node.details;
+    UsbDeviceDetails {
+        kind: instrument_kind(&node.device_id)
+            .map(str::to_string)
+            .or_else(|| d.kind.clone()),
+        manufacturer: node.manufacturer.clone(),
+        serial: d.serial.clone(),
+        usb_version: d.usb_version.clone(),
+        max_power_ma: d.max_power_ma,
+        interfaces: d
+            .interfaces
+            .iter()
+            .map(|i| UsbInterface {
+                number: i.number,
+                class: i.class,
+                subclass: i.subclass,
+                protocol: i.protocol,
+                name: i.name.clone(),
+                driver: i.driver.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// Records what is attached to every port, and reports it on the ports that
+/// are switched off. A port that is powered and empty had its device
+/// unplugged, so that one is forgotten.
+fn note_last_seen(node: &mut UsbTreeNode, seen: &mut LastSeen) {
+    let hub = DeviceId::new(node.bus, node.port_path.clone(), node.vid, node.pid).to_string();
+    for port in &mut node.ports {
+        let key = (hub.clone(), port.number);
+        match (&mut port.device, port.power) {
+            (Some(device), _) => {
+                let kind = device.details.as_ref().and_then(|d| d.kind.clone());
+                let name = device.product.clone().or(kind);
+                let name = name.unwrap_or_else(|| format!("{:04x}:{:04x}", device.vid, device.pid));
+                seen.insert(key, name);
+                note_last_seen(device, seen);
+            }
+            (None, Some(true)) => {
+                seen.remove(&key);
+            }
+            (None, Some(false)) => port.last_device = seen.get(&key).cloned(),
+            (None, None) => {}
+        }
     }
 }
 
@@ -313,13 +377,20 @@ fn hardware_limit(hub_node: &TopologyNode) -> Option<String> {
         None => Some(
             "hub descriptor unreadable — install tools/udev/99-awic.rules or run rootful".into(),
         ),
-        Some(false) => Some("this hub does not support per-port power switching".into()),
+        Some(false) => Some("the hub this port is on cannot switch single ports".into()),
         Some(true) => None,
     }
 }
 
 fn is_instrument(id: &DeviceId) -> bool {
-    KNOWN_INSTRUMENTS.contains(&(id.vid, id.pid))
+    instrument_kind(id).is_some()
+}
+
+fn instrument_kind(id: &DeviceId) -> Option<&'static str> {
+    KNOWN_INSTRUMENTS
+        .iter()
+        .find(|(vid, pid, _)| (*vid, *pid) == (id.vid, id.pid))
+        .map(|(_, _, kind)| *kind)
 }
 
 /// Maps `awic-usb` failures onto stable wire codes. Guardrail refusals reuse
@@ -364,6 +435,7 @@ mod tests {
             num_ports: Some(4),
             upstream_port_switchable: false,
             upstream_port_power: None,
+            details: Default::default(),
             children,
         }
     }
@@ -380,6 +452,7 @@ mod tests {
             upstream_port_switchable: true,
             upstream_port_power: Some(true),
             derived_protection: None,
+            details: Default::default(),
             children: vec![],
         }
     }
@@ -487,6 +560,41 @@ mod tests {
             port3.switchable,
             "the toggle to switch it back ON must survive"
         );
+    }
+
+    /// A port switched off says what was on it; one whose device was pulled
+    /// out does not go on claiming it.
+    #[test]
+    fn a_switched_off_port_remembers_its_device_until_it_is_unplugged() {
+        let mut seen = LastSeen::new();
+        let mut poll = |present: bool, power: Option<bool>| {
+            let mut tree = bench();
+            if !present {
+                tree.children.retain(|c| port_of(c) != Some(3));
+            }
+            let power = HashMap::from([(("3-3".to_string(), 3u8), power)]);
+            let mut wire = to_wire(&tree, &PortOverrides::default(), &power);
+            note_last_seen(&mut wire, &mut seen);
+            wire.ports[2].last_device.clone()
+        };
+        assert_eq!(poll(true, None), None, "attached: nothing to remember");
+        assert_eq!(poll(false, Some(false)).as_deref(), Some("Logic analyzer"));
+        assert_eq!(poll(false, None), None, "unknown power claims nothing");
+        assert_eq!(poll(false, Some(false)).as_deref(), Some("Logic analyzer"));
+        assert_eq!(poll(false, Some(true)), None, "powered and empty: gone");
+        assert_eq!(poll(false, Some(false)), None);
+    }
+
+    #[test]
+    fn instruments_are_named_and_other_devices_keep_the_type_they_report() {
+        let mut uart = leaf(&[3, 1], 0x10c4, 0xea60);
+        uart.manufacturer = Some("Silicon Labs".into());
+        uart.details.kind = Some("Serial port".into());
+        let d = details_to_wire(&uart);
+        assert_eq!(d.kind.as_deref(), Some("Serial port"));
+        assert_eq!(d.manufacturer.as_deref(), Some("Silicon Labs"));
+        let scope = details_to_wire(&leaf(&[3, 2], 0x1d50, 0x608e));
+        assert_eq!(scope.kind.as_deref(), Some("Oscilloscope"));
     }
 
     #[test]

@@ -56,6 +56,8 @@ pub struct TopologyNode {
     /// what this node is (SPECIFICATION.md §4.4): `None` for instruments,
     /// programmers, UARTs and anything else safe to switch.
     pub derived_protection: Option<String>,
+    /// Its type, serial number, interfaces and declared current.
+    pub details: crate::describe::DeviceDetails,
     pub children: Vec<TopologyNode>,
 }
 
@@ -356,6 +358,10 @@ async fn build_forest(infos: Vec<DeviceInfo>) -> Vec<BusTopology> {
                 upstream_port_switchable: upstream_switchable,
                 upstream_port_power: upstream_power,
                 derived_protection: crate::protect::derived_protection(info),
+                details: crate::describe::describe(
+                    info,
+                    Path::new(crate::power::SYSFS_USB_DEVICES),
+                ),
                 children: Vec::new(),
             },
         );
@@ -408,6 +414,7 @@ mod tests {
             upstream_port_switchable: false,
             upstream_port_power: None,
             derived_protection: None,
+            details: Default::default(),
             children: Vec::new(),
         }
     }

@@ -1153,6 +1153,48 @@ pub struct UsbTreeNode {
     /// Hubs only: **every** downstream port, `1..=bNbrPorts`, whether or not
     /// anything is attached. Empty for leaf devices.
     pub ports: Vec<UsbPort>,
+    /// What kind of device it is, and what its descriptors say about it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub details: Option<Box<UsbDeviceDetails>>,
+}
+
+/// What a device says about itself beyond its identity (SPECIFICATION.md
+/// §4.1). Best effort: whatever could not be read is absent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "types.ts")]
+pub struct UsbDeviceDetails {
+    /// Its type in words, e.g. `"Serial port"` or `"Camera + audio"`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub manufacturer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub serial: Option<String>,
+    /// The USB version the device declares, e.g. `"2.0"` — not the speed it
+    /// is connected at.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub usb_version: Option<String>,
+    /// The most current the device says it may draw. Declared, not measured.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub max_power_ma: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub interfaces: Vec<UsbInterface>,
+}
+
+/// One interface of a USB device's active configuration.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "types.ts")]
+pub struct UsbInterface {
+    pub number: u8,
+    pub class: u8,
+    pub subclass: u8,
+    pub protocol: u8,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub name: Option<String>,
+    /// The kernel driver bound to it; `"usbfs"` when a program uses the
+    /// interface directly.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub driver: Option<String>,
 }
 
 /// One downstream port of a hub — the thing that is actually switched.
@@ -1208,6 +1250,11 @@ pub struct UsbPort {
     /// and for a port that is switched off, since its device is unpowered.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub device: Option<Box<UsbTreeNode>>,
+    /// Only while the port is switched off: the name of the device last seen
+    /// on it, so it is clear what switching it on brings back. Remembered
+    /// since the server started.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_device: Option<String>,
 }
 
 /// Acquisition configuration, shared verbatim between the wire protocol and

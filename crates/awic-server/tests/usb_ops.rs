@@ -78,6 +78,7 @@ impl UsbController for MockUsb {
                 is_hub: true,
                 ppps: Some(true),
                 is_instrument: false,
+                details: None,
                 ports: vec![UsbPort {
                     number: PORT,
                     power: Some(s.powered),
@@ -102,8 +103,10 @@ impl UsbController for MockUsb {
                             ppps: None,
                             is_instrument: false,
                             ports: vec![],
+                            details: None,
                         })
                     }),
+                    last_device: None,
                 }],
             }],
         })

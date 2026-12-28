@@ -649,6 +649,18 @@ Enumerated via `nusb`: hubs, ports, attached devices, speed, VID:PID, product st
 switchability, and whether the device is a known instrument. This is the model the UI tree renders
 directly.
 
+Each device also carries `details`, all best effort and absent where unreadable:
+
+| Field | Source |
+|---|---|
+| `kind`, the type in words ("Serial port", "Debug probe", "Camera + audio") | USB class codes, the bound kernel driver (it identifies vendor-specific UARTs and CAN adapters), and the `CMSIS-DAP` string; instruments are named by the server |
+| `manufacturer`, `serial`, `usb_version` | device descriptor |
+| `max_power_ma` | sysfs `bMaxPower`: what the device *declares* it may draw, not a measurement |
+| `interfaces`: number, class codes, name, bound `driver` | descriptors and sysfs; `usbfs` means a program is using it directly |
+
+A port that is switched off reports `last_device`, the name of the device last seen on it. It is
+kept in memory from server start, and forgotten when the port is seen powered and empty.
+
 ### 4.2 Port power control
 
 `usb.cycle` does the whole reset in one call — off, `off_ms` (default 1000), on, then wait up to
@@ -1610,8 +1622,12 @@ live view.
   is authoritative and the client never maintains a parallel truth.
 - Dev: `vite dev` on :5173 proxying `/ws` and `/api` to the backend on :8080.
   Prod: the Rust binary serves `dist/`.
-- The USB tree view (N-1) is a component over `usb.tree`, with per-port toggles disabled and
-  explained where a port is non-switchable or protected, and a lock to protect or unprotect it.
+- The USB tree view (N-1) is a component over `usb.tree`, with a per-port power switch: disabled and
+  explained where the port is protected, replaced by the reason where its hub cannot switch it.
+  Every row shows the device's type, maker, VID:PID, speed and declared current, with the power
+  switch and a **Power-cycle** button (`usb.cycle`) at its right edge. A row opens to show the
+  serial number and interfaces, and to name the port, mark the device under test (`usb.label`) and
+  lock or unlock it.
 
 ---
 

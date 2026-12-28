@@ -31,6 +31,7 @@ import type {
   McpLoggingState,
   SimStatus,
   UsbCycleResult,
+  UsbLabelResult,
 } from "../proto/types";
 import { Emitter } from "./emitter";
 import { type SocketLike, wrapNativeWebSocket } from "./socket";
@@ -58,6 +59,7 @@ export interface ResultForOp {
   "usb.power": UsbPowerResult;
   "usb.protect": UsbProtectResult;
   "usb.cycle": UsbCycleResult;
+  "usb.label": UsbLabelResult;
   "acq.configure": AcqConfigureResult;
   "acq.start": AcqStartResult;
   "acq.stop": AcqStopResult;
