@@ -41,7 +41,8 @@ RUN npm ci && npm run build
 
 # ---- Stage 3: Runtime ----
 FROM debian:trixie-slim
-# ca-certificates for optional firmware auto-download (SPEC §13);
+# ca-certificates for the firmware auto-download that is planned (SPEC §13);
+# AWIC downloads nothing today;
 # sigrok-firmware-fx2lafw supplies the FX2 blobs for both instruments;
 # fonts-dejavu-core gives `render_view`'s PNG pictures their labels (the
 # executable embeds no font and uses the host's).

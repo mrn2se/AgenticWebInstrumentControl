@@ -2,7 +2,8 @@
 
 What AWIC does today, what it does only in part, and what is planned. How each feature works is in
 [SPECIFICATION.md](SPECIFICATION.md). Bug (B-nn) and feature (F-nn) numbers refer to findings from
-bench runs; open work is tracked in [GitHub issues](https://github.com/mrn2se/AgenticWebInstrumentControl/issues).
+bench runs, not to issues of this repository; open work is listed under [Planned](#planned).
+Problems and ideas are welcome as [GitHub issues](https://github.com/mrn2se/AgenticWebInstrumentControl/issues).
 
 The milestone tags (M0–M17) are the names the specification and the code use for each area.
 
@@ -33,7 +34,7 @@ measurement (these are hobby instruments, and results say how far to trust them)
 | [Terminal](#terminal-m14) | **available**: serial, SCPI console, log, decoder output |
 | [MCP server and monitor](#mcp-server-m7-and-monitor-m17) | **available**, 27 tools |
 | [SCPI server](#scpi-server-m8) | **available**, VISA-conformant |
-| [Web UI](#web-ui-m2-m15) | **available** |
+| [Web UI](#web-ui-m2m15) | **available** |
 | [Security](#security-m10) | **available**: optional token, origin guard |
 | [Distribution](#distribution) | static binary, container image |
 | [PSU](#psu-m6) | **planned** |
@@ -46,7 +47,7 @@ measurement (these are hobby instruments, and results say how far to trust them)
 | Device | ID | What works |
 |---|---|---|
 | 8-channel FX2 logic analyzer (fx2lafw firmware) | `0925:3881` | D0–D7; rates up to 16 MS/s sustained (24 MHz is not offered, B-63) |
-| 2-channel FX2 USB oscilloscope | `04b4:602a` → `1d50:608e` | CH1/CH2; 48/30/24/16/8/4/1 MHz and 500/200/100 kHz; ranges ±5/±2.5/±1.25/±0.5 V |
+| 2-channel FX2 USB oscilloscope | `04b4:602a` → `1d50:608e` | CH1/CH2; 16/8/4/1 MHz and 500/200/100 kHz (48/30/24 MHz are refused); ranges ±5/±2.5/±1.25/±0.5 V |
 
 - Native Rust drivers over `nusb`: no libsigrok, no C library in the process. AWIC uploads the
   open sigrok fx2lafw firmware itself, on every enumeration, so a power cycle never leaves a dead
@@ -60,7 +61,7 @@ measurement (these are hobby instruments, and results say how far to trust them)
 - **Partial:** the oscilloscope's absolute amplitude is not calibrated: each range's true zero
   code is not yet recorded (B-14, SPEC §2.5.1), so absolute volts carry an "offset not calibrated"
   note. Frequency and timing are verified (999.998–1000.001 Hz on the 1 kHz CAL output).
-- **Partial:** the oscilloscope loses samples at 16 MS/s (B-51, #14); 16 MS/s is best-effort.
+- **Partial:** the oscilloscope loses samples at 16 MS/s (B-51); 16 MS/s is best-effort.
 
 ## USB tree and port power (M1)
 
@@ -117,7 +118,7 @@ summary tree; `wait_for_pattern` resolves on the next match as it happens.
   gets a decoder's channels and settings without trial and error.
 - Everywhere: Graph tab Decode panel, live `decode` terminal source, MCP `decode`, SCPI `DEC:`.
 - **Partial:** 1-Wire is tested only against synthesised waveforms; a run against a real DS18B20
-  is open (#33).
+  is open.
 
 ## Rendered views (M16)
 
@@ -154,7 +155,7 @@ MCP has the same serial ports: `serial_list`, `serial_open`, `serial_write`, `se
   recordings, pattern search and wait, and serial ports. `tools/list` is the authoritative
   catalog, with units, limits and an example in every description; `initialize` returns
   instructions describing the workflow and the channel numbering (F-15).
-- Port protection and soft limits live in the core, so MCP inherits them with no bypass.
+- Port protection lives in the core, so MCP inherits it with no bypass.
 - The web UI's **MCP tab**: the endpoint and copyable VS Code, stdio and Claude Code settings;
   live sessions with call and error counts; and a log of every `/mcp` exchange with the pictures
   `render_view` sent, switchable and bounded in memory.
@@ -217,7 +218,8 @@ test points, for trying AWIC, and for demos, with no hardware (crate `awic-sim`)
 - `/ws` and `/mcp` refuse requests from foreign browser origins, DNS rebinding included, and the
   SCPI port refuses HTTP requests, so a visited web page cannot drive the bench.
 - At most 32 MCP sessions, least recently used evicted.
-- Port protection and soft limits are enforced in the core for every transport.
+- Port protection is enforced in the core for every transport. PSU soft limits will be too, once there
+  is a PSU driver ([planned](#psu-m6)).
 
 ## Distribution
 
@@ -236,16 +238,16 @@ In value order within each group.
 
 ### Trustworthy results
 
-- **Oscilloscope at 16 MS/s (B-51, #14):** find where samples are lost, and report a gap in the
+- **Oscilloscope at 16 MS/s (B-51):** find where samples are lost, and report a gap in the
   capture instead of hiding it.
 - **Zero offset (B-14):** record each range's true zero code with the probe on its own ground,
   then drop the "offset not calibrated" note. Needs a multimeter reading of the CAL output as a
   reference (about 1.26 V DC if the scale is right).
-- **Recorder stalls at 4 MS/s on the ESP32 bench**, and the other open items of #29 (B-94–B-98).
-- **MCP2515 bench leftovers (#32):** SPI chip-select gaps below one sample, MISO in the survey,
+- **Recorder stalls at 4 MS/s on the ESP32 bench**, and the other open items from that bench (B-94–B-98).
+- **MCP2515 bench leftovers:** SPI chip-select gaps below one sample, MISO in the survey,
   decode windows by decode position.
 - **Analog recordings that survive a stall**, and gaps drawn in views.
-- The remaining items of the four-model comparison (#2).
+- The remaining items of the four-model comparison.
 
 ### PSU (M6)
 
@@ -280,5 +282,5 @@ full resolution (F-10).
 - Recordings on devices other than the selected one visible in the UI (`rec.list`, B-31 (c)).
 - MCP tab: export the log as JSON lines with its pictures; link a log row's capture to the Graph
   tab; a colour per client.
-- Re-run the four-model comparison (#2) and compare calls, errors, time and wrong
+- Re-run the four-model comparison and compare calls, errors, time and wrong
   facts against round 8's baseline: 15–74 calls and 5–33 minutes per model.

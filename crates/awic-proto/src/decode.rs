@@ -99,9 +99,9 @@ pub struct OptionSetting {
     pub value: OptionValue,
 }
 
-/// One decoder construction option's metadata (SPEC §21/T21: "types,
-/// defaults, allowed values, so a UI or agent can build a form without
-/// hardcoding"). Tagged on `type` so a client can render the right control
+/// One decoder construction option's metadata (SPEC §6): type,
+/// default and allowed values, so a UI or agent can build a form without
+/// hardcoding. Tagged on `type` so a client can render the right control
 /// (a number field, a checkbox, a select) with no per-decoder special case.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]

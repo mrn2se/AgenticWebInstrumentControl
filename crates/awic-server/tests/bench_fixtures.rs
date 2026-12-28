@@ -639,7 +639,7 @@ fn the_decode_reads_the_mcp2515_at_the_sampling_limit() {
     let tx = spi_decode(&capture, None, None);
     assert_eq!(tx.len(), 343);
     // Every CS window here holds one transfer: none is flagged as a clock
-    // pause that would hint at a missed CS release (issue #32).
+    // pause that would hint at a missed CS release.
     let flagged: Vec<_> = tx.iter().filter(|t| !t.notes.is_empty()).collect();
     assert!(flagged.is_empty(), "{flagged:?}");
     let mut ops = std::collections::BTreeMap::new();

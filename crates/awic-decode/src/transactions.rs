@@ -45,7 +45,7 @@ pub const SPI_PAUSE_WORDS: f64 = 1.5;
 pub const SPI_PAUSE_OVER_TYPICAL: f64 = 3.0;
 
 /// A clock pause inside one CS window that looks like two transfers whose CS
-/// release was too short to sample (issue #32: at 16 MS/s, a LOAD TX and the
+/// release was too short to sample (at 16 MS/s, a LOAD TX and the
 /// RTS after it decoded as one transaction, CS high for under 62.5 ns
 /// between them). Needs three words or more, so there is a typical gap to
 /// compare against.

@@ -13,28 +13,30 @@
 
 ### 1.1 Base image
 
-`debian:trixie-slim`, two stages. With libsigrok gone there is **no C library in the process at
+`debian:trixie-slim`, built in two stages before it. With libsigrok gone there is **no C library in the process at
 all**, so the runtime image is a Rust binary, the built frontend, and firmware blobs.
 
 | Stage | Image | Produces |
 |---|---|---|
-| `web` | `node:22-trixie-slim` | `/web/dist` — Vite production build |
-| `build` | `rust:1.100-slim-trixie` | `/usr/local/bin/awic` |
+| `build` | `rust:1.100-slim-trixie` | `/usr/local/bin/awic`, and the TypeScript wire types `web` needs |
+| `web` | `node:26-trixie-slim` | `/web/dist` — Vite production build |
 | runtime | `debian:trixie-slim` | binary, `dist/`, firmware blobs |
 
-Runtime packages: `ca-certificates` and `sigrok-firmware-fx2lafw` (blobs only — the library is not
-installed). That is the whole dependency list.
+Runtime packages: `ca-certificates`, `fonts-dejavu-core` (labels in PNG views) and
+`sigrok-firmware-fx2lafw` (blobs only — the library is not installed). That is the whole dependency
+list.
 
 Verified available in trixie: `sigrok-firmware-fx2lafw` 0.1.7-3, which ships
-`fx2lafw-hantek-6022bl.fw` and `fx2lafw-saleae-logic.fw` — blobs for both of your instruments.
+`fx2lafw-hantek-6022bl.fw` and `fx2lafw-saleae-logic.fw` — blobs for both instruments.
 
 ### 1.2 Host setup — udev rules (Q-01)
 
-Measured: `/dev/bus/usb/003/*` is `crw-rw-r-- root root`; user `coder` has **read only**, and USB
+By default `/dev/bus/usb/*/*` is `crw-rw-r-- root root`: an ordinary user has **read only**, and USB
 device access needs **write**. Rootless podman `--privileged` does not change host file ownership,
-so it cannot fix this. The user is already in `plugdev`.
+so it cannot fix this. The rules give the `plugdev` group access; the user must be in it.
 
-`udev/99-awic.rules`, installed once with sudo:
+From [`tools/udev/99-awic.rules`](../tools/udev/99-awic.rules), installed once with sudo (the file
+also covers the per-port `disable` attribute, §4.2):
 
 ```udev
 # FX2 oscilloscope — scope mode, before and after firmware upload
@@ -43,9 +45,8 @@ SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="608e", MODE="0660", 
 # fx2lafw logic analyzer — and the oscilloscope when its physical switch is in logic position (§5.1)
 SUBSYSTEM=="usb", ATTR{idVendor}=="0925", ATTR{idProduct}=="3881", MODE="0660", GROUP="plugdev"
 
-# Hubs — port power control talks to the HUB, not to the device
-SUBSYSTEM=="usb", ATTR{idVendor}=="2109", ATTR{idProduct}=="2822", MODE="0660", GROUP="plugdev"
-SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="5411", MODE="0660", GROUP="plugdev"
+# Hubs, by class: port power control talks to the HUB, not to the device
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}=="09", MODE="0660", GROUP="plugdev"
 ```
 
 The hub rules are the part that is easy to forget: switching port power is a control transfer to
@@ -673,7 +674,7 @@ This was found on the bench, not assumed: a raw `CLEAR_FEATURE(PORT_POWER)` flip
 power bit (`0000 off`) but the kernel never processes the disconnect, so the powered-off oscilloscope
 stayed enumerated indefinitely. `uhubctl --nosysfs` reproduces that exactly; plain `uhubctl`, which
 uses the attribute, does not. Via sysfs the device leaves the bus in ~20 ms and returns ~0.5 s
-after power-on. The attribute is `root:root 0644`, so `udev/99-awic.rules` grants it separately.
+after power-on. The attribute is `root:root 0644`, so `tools/udev/99-awic.rules` grants it separately.
 
 Both hubs on this host advertise `ppps`, verified. Where a hub does not, the UI marks the port
 non-switchable rather than offering a control that silently does nothing.
@@ -1173,7 +1174,7 @@ NACKs, framing errors and an incomplete end. One 1 KB display write is ~11 000 a
   less than 5× means evenly spaced transactions and no `bursts`. It gives `count`,
   `transactions_min`/`_max`, the median `period_s` (start to start) and `duration_s`, and the
   `gap_s` that separates bursts — the MCP2515 fixture's RX STATUS poll comes out at its 54 µs.
-- **A missed CS release (issue #32).** A CS window whose clock pauses for more than 1.5 words, and
+- **A missed CS release.** A CS window whose clock pauses for more than 1.5 words, and
   more than 3× the window's typical gap between words, carries a note naming the word and sample:
   two transfers may share it because CS went high for less than a sample (at 16 MS/s a LOAD TX
   and its RTS decoded as one 15-byte transaction). A hint, not an error.
@@ -1225,7 +1226,7 @@ digits).
 ### 6.3 Decoding analog captures
 
 A decoder consumes logic levels, so an oscilloscope `capture` is first cut into transitions
-(`awic-core/src/threshold.rs`; GitHub issue #7) and then decoded exactly like a digital one — any
+(`awic-core/src/threshold.rs`) and then decoded exactly like a digital one — any
 decoder, not only CAN. Each role's source is one hardware channel, or, with `ChannelMapping.minus`,
 the difference `channel − minus` (a differential pair: CANH as `channel`, CANL as `minus`, with the
 polarity `dominant_high`). A source is cut with a Schmitt trigger, the same dead-band idea as the
@@ -1345,15 +1346,16 @@ terminal (§11.2) shows one line per reset: `reset  Match ROM  28-00000A1B2C3D  
 
 ## 7. PSU module
 
-No PSU attached yet (Q-13). Ship the `PowerSupply` trait plus a **generic SCPI-over-serial**
+**Planned (M6), not implemented**: there is no PSU driver, UI, MCP tool or SCPI command yet, and
+no PSU on the bench (Q-13). The plan is the `PowerSupply` trait plus a **generic SCPI-over-serial**
 template driver (R-05), which works with many bench supplies (Korad/RND KA3005P, Tenma 72-xxxx,
 several Rigol/Siglent) given per-model tweaks — and shares a command vocabulary with the SCPI
-server (§9), so one mental model covers both. A fake PSU backs the tests.
+server (§9), so one mental model covers both. A fake PSU will back the tests.
 
 ### 7.1 Soft limits (Q-10)
 
-You declined confirmation gates and asked for configurable safe limits instead, which makes those
-limits the *only* guardrail — so where they live matters:
+There are no confirmation gates (Q-10). Configurable limits take their place, which makes them the
+*only* guardrail on setpoints — so where they live matters:
 
 ```toml
 [[psu.limits]]
@@ -1362,9 +1364,10 @@ v_max  = 5.5
 i_max  = 1.0
 ```
 
-Enforced in **core**, on every setpoint, from every transport. A limit implemented in the MCP
-layer would leave the SCPI port as an unchecked path to the same hardware. Violations are refused
-with a named error, logged, and pushed to the UI as an event.
+The check exists in **core** (`check_soft_limits`) but nothing calls it until there is a driver. It
+belongs there, on every setpoint from every transport: a limit implemented in the MCP layer would
+leave the SCPI port as an unchecked path to the same hardware. Violations are to be refused with a
+named error, logged, and pushed to the UI as an event. A device with no matching entry has no limit.
 
 ---
 
@@ -1378,11 +1381,11 @@ Streamable HTTP at `POST /mcp` on the same axum server — one port, one process
 `initialize` returns `instructions` (F-15): the workflow (survey → capture or record → decode →
 measure and render), the hardware channel numbering every tool uses (D4 is 4, CH1 is 0), the
 windows (`t0_s`/`t1_s`, `span_s`, and `sample0`/`sample1` — the sample numbers `decode` reports,
-which `read_capture` and `render_view` take, issue #32) and which fields carry a result's caveats.
+which `read_capture` and `render_view` take) and which fields carry a result's caveats.
 Clients load tools lazily, so one tool's description may be all a model sees otherwise.
 
 Every tool call is translated into the same protocol request the web UI sends and runs through the
-one dispatch path, with origin `mcp <client>`. That is what makes port protection, soft limits and
+one dispatch path, with origin `mcp <client>`. That is what makes port protection and
 mutation logging identical across transports — the reason the JSON-RPC surface is implemented
 directly rather than through an SDK's own handler stack. Answers are single JSON bodies; no tool
 needs server-initiated messages.
@@ -1424,11 +1427,12 @@ A hard design rule: **no tool returns bulk sample data.**
 agent a few hundred tokens, not two megabytes. `read_capture` caps `max_points` server-side
 (default 512, hard max 4096) and min/max-decimates above that.
 
-Full-resolution data leaves only through `export_capture`, as a resource URI.
+Full-resolution data will leave only through `export_capture` (planned, M9), as a resource URI.
 
 ### 8.4 Agent-facing safety
 
-Port protection (§4.4) and soft limits (§7.1) live in core, so MCP inherits them with no bypass path.
+Port protection (§4.4) lives in core, as PSU soft limits (§7.1) will, so MCP inherits it with no
+bypass path.
 Every MCP mutation is logged with arguments and origin and pushed to the web UI as a live event —
 a human at the bench can see what the agent just did.
 
@@ -1495,7 +1499,7 @@ same capability as the other transports, and — since round 4 of the live test 
 can drive it with no AWIC-specific code. `tools/visa/README.md` describes the check (`make visa`).
 
 ```
-*IDN?                          → AWIC,awic,0,0.1.0
+*IDN?                          → AWIC,awic,0,<version>
 *RST   *CLS   *OPC   *OPC?   *WAI
 *TST?                          → 0        (nothing to self-test; see below)
 *OPT?                          → 0        (no options; INST:CAT? is the bench)
@@ -1512,8 +1516,8 @@ USB:TREE?
 USB:HUB "3-3":PORT3:POW OFF
 USB:HUB "3-3":PORT3:POW?       → 0
 
-ACQ:RATE 24E6
-ACQ:CHAN (@1,2)
+ACQ:RATE 8E6
+ACQ:CHAN (@1,2)                channels count from 1: (@1) is CH1, or D0 on a logic analyzer
 ACQ:RANG 2.5                   analog full-scale volts; ignored by digital instruments
 ACQ:TRIG:EDGE:SOUR CH1 ; SLOP POS ; LEV 1.5
 ACQ:STAR                       → capture handle
@@ -1524,8 +1528,8 @@ REC:SEL 3   REC:SEL?           adopt a recording started elsewhere (MCP, UI, ano
 REC:SEAR? "D0 f=1k 100010x101" → 3.2140,5.8812      (match times, s)
 REC:WAIT? "D2 rising",10       → 41.0021             (or 9.91E+37 on timeout)
 
-SOUR:VOLT 3.3                  (refused above the §7.1 soft limit)
-SOUR:OUTP ON
+SOUR:VOLT 3.3                  planned with the PSU module (§7); refused above its soft limit
+SOUR:OUTP ON                   planned
 ```
 
 - `ACQ:STAR` answers its handle once the capture has **finished** (bounded: twice the nominal
@@ -1560,10 +1564,10 @@ SOUR:OUTP ON
   the two setters that answer on success, since a client reads after those as well. Other
   failed setters stay silent either way, so a client that doesn't read after a setter cannot
   desynchronize.
-- **No bulk sample data over SCPI**, for the same reason as §8.3 — `ACQ:STAR` yields a handle and
-  `EXP:` commands write files. Dumping 2 MB into a line-oriented socket is a denial of service
+- **No bulk sample data over SCPI**, for the same reason as §8.3 — `ACQ:STAR` yields a handle.
+  `EXP:` commands that write files are planned (§10). Dumping 2 MB into a line-oriented socket is a denial of service
   against the client.
-- Allowlist and soft limits apply identically. This transport is not privileged.
+- Port protection applies identically, as soft limits will. This transport is not privileged.
 - The engine is a crate (`awic-scpi`) behind two front ends: TCP 5025 and the `scpi` terminal
   source (§11.2), so the console in the browser is the same parser a script talks to.
 
@@ -1571,17 +1575,16 @@ SOUR:OUTP ON
 has no SRQ line, so the VISA layer refuses them for any instrument. `*STB?` and `*CLS` do the same
 jobs in-band and are what a client should use.
 
-You described the motivation as easier access for AI assistants via Python libraries. SCPI serves
-that reasonably — its vocabulary is well represented in model training data, so an agent can often
-drive it without documentation. It does overlap MCP, which is the better-typed path for agents;
-SCPI is scheduled late (M8) accordingly, and a plain JSON REST view of the same operations is
-nearly free alongside it for scripts that would rather use `requests`.
+One motivation is easy access for AI assistants through Python libraries. SCPI serves that
+reasonably — its vocabulary is well represented in model training data, so an agent can often
+drive it without documentation. It does overlap MCP, which is the better-typed path for agents.
 
 ---
 
 ## 10. Export (Q-15)
 
-CSV, VCD, PNG, JSON, Parquet. Reachable from all transports.
+**Planned (M9), not implemented.** CSV, VCD, PNG, JSON, Parquet, reachable from all transports. PNG and
+SVG pictures of a capture exist today as rendered views (§5.6).
 
 | Format | Notes |
 |---|---|
@@ -1730,7 +1733,7 @@ No authentication by default, free binding, LAN access wanted. Implemented as as
 recorded once here rather than discovered later.
 
 - An **optional token** (R-01): if `auth.token` is set in config, both the web UI and `/mcp`
-  require it. Unset by default, so the out-of-the-box behaviour is exactly what you chose. It is
+  require it. Unset by default, so the out-of-the-box behaviour is open. It is
   always text (`123456` is a token, not a number), and an empty one is refused at start.
 - **Browsers sign in with a cookie.** A page cannot attach a header to the scripts, images and
   WebSocket it loads, so a page load with `?token=…`, or the form an unauthenticated page load gets,
@@ -1739,10 +1742,10 @@ recorded once here rather than discovered later.
 - **SCPI has no token.** Standard VISA clients cannot send one, so with `auth.token` set the SCPI
   port listens on loopback only, whatever `server.bind` says. `server.scpi_host` overrides that, and
   opens SCPI to everyone who can reach the address.
-- The service can cut USB power and command PSU output. These are **physical effects**, so
+- The service can cut USB power, and will command PSU output. These are **physical effects**, so
   exposure is not only a confidentiality question.
-- Soft limits and port protection are enforced in core and are therefore the real boundary.
-  They constrain an anonymous LAN client exactly as they constrain you.
+- Port protection is enforced in core, as soft limits will be, and is therefore the real boundary.
+  It constrains an anonymous LAN client exactly as it constrains the owner.
 - `--net=host` (§1.3) means no port isolation from the host either.
 
 Every mutation from every transport is logged with origin and pushed to the UI as an event.
@@ -1782,7 +1785,7 @@ Resolved in order, first hit wins:
    `AutoDownloadNotImplemented`. When it comes: opt-in, from pinned URLs, **verified against
    committed SHA-256 checksums before use**.
 
-The checksum requirement on step 3 is not optional: these blobs are executed by hardware on your
+The checksum requirement on step 3 is not optional: these blobs are executed by hardware on the
 bench, so an unverified download is a code-execution path into the instrument. The resolution
 chain logs which source supplied each blob.
 

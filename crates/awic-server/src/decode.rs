@@ -620,7 +620,7 @@ pub fn decode_capture(
 /// `t0_s` and waits for the next genuine start there (B-02); sample numbers
 /// stay counted from the capture's start, as `read_capture`'s times are
 /// (B-101: the window used to be ignored). An analog capture is first cut
-/// into logic levels (`awic_core::threshold`, issue #7) over its whole
+/// into logic levels (`awic_core::threshold`) over its whole
 /// length, so the automatic threshold does not depend on the window; from
 /// there on it is decoded exactly like a digital one.
 pub fn decode_capture_range(

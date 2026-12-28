@@ -1,6 +1,6 @@
 # AWIC Configuration Sample
-# This file documents the real topology of this development bench and configures
-# safe operational limits. Edit sections marked [CUSTOMIZE] before deployment.
+# Every setting with its default, or an example where there is none. Review the
+# parts marked [CUSTOMIZE] before you rely on them.
 
 # ==============================================================================
 # Server Configuration
@@ -81,11 +81,12 @@ static_dir = "/usr/share/awic/dist"
 auto_download = false
 
 # ==============================================================================
-# Power Supply Soft Limits (Mandatory in Core)
+# Power Supply Soft Limits (no effect yet)
 # ==============================================================================
-# These limits are the ONLY guardrail when authentication is disabled.
-# They are enforced in awic-core for every setpoint from every transport.
-# A violation is refused with a named error, logged, and pushed to the UI as an event.
+# AWIC cannot control a power supply yet, so nothing uses these limits today.
+# Once it can, every setpoint from the UI, MCP and SCPI is checked against them
+# and one above the limit is refused. A device with no matching entry has no
+# limit.
 
 [[psu.limits]]
 # Wildcard device selector: applies to all attached supplies

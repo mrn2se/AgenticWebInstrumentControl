@@ -343,6 +343,10 @@ mod tests {
 
     #[tokio::test]
     async fn reenumeration_wait_times_out_when_nothing_matches() {
+        if !std::path::Path::new("/sys/bus/usb/devices").exists() {
+            eprintln!("skipped: this machine has no /sys/bus/usb");
+            return;
+        }
         // Bus 253 is never a real bus in this workspace (see awic-fake's
         // FAKE_BUS), so this can run with no hardware and no risk of ever
         // finding a real match.
