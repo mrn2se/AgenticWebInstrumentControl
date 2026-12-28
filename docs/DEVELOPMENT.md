@@ -61,13 +61,13 @@ awic-server   the `awic` binary: axum, WS, MCP (src/mcp/), SCPI TCP, recorder, t
 ├── web/                          frontend: src/{modules,render,proto,shell,store,ws}, e2e/
 ├── config/awic.toml              default configuration; config/firmware/ for firmware overrides
 ├── Containerfile                 the container image (CONTAINER.md)
-├── testdata/bench/               captures recorded on the bench, used by tests
 ├── example-report/               a bench surveyed over MCP: views and MCP tab screenshots
 ├── tools/
 │   ├── run.sh, run-rootful.sh    run the container image (make run, make run-rootful)
 │   ├── udev/                     udev rules and their installer (make udev)
 │   ├── visa/                     pyvisa conformance check of the SCPI port (make visa)
-│   └── licenses/                 THIRD-PARTY-LICENSES.txt generator (make licenses)
+│   ├── licenses/                 THIRD-PARTY-LICENSES.txt generator (make licenses)
+│   └── sbom/                     merges the web packages into a release SBOM (CI)
 └── docs/
 ```
 
@@ -90,12 +90,13 @@ make visa                         # pyvisa checks against a running server's SCP
 - Hardware tests are `#[ignore]` and run on the bench:
   `cargo test -p awic-native -- --ignored`.
 - Two Rust tests need a readable `/sys/bus/usb` (`a_lock_is_persisted_and_survives_a_restart`,
-  `reenumeration_wait_times_out_when_nothing_matches`) and fail in a sandbox without one.
-- Decoder tests run on synthesised waveforms (with chunk boundaries at every position) and on
-  real captures in `testdata/bench/`.
+  `reenumeration_wait_times_out_when_nothing_matches`). Without one, as in WSL or a sandbox, they
+  skip themselves; `cargo test -- --nocapture` shows the message.
+- Decoder tests run on synthesised waveforms, with chunk boundaries at every position. Tests against
+  real captures need `testdata/bench/`, which is not in the repository, so they are `#[ignore]`d.
 - `sigrok-cli` is the oracle for driver work: capture the same signal with both and compare.
-- Bug and feature numbers (B-nn, F-nn) are shared with GitHub issues: take the next number after
-  the highest one used.
+- Bug and feature numbers (B-nn, F-nn) name findings from bench runs. They are not issue numbers of
+  this repository.
 
 ## 5. Risks the design guards against
 
@@ -139,7 +140,7 @@ The tag is the version: the workflow writes it into `crates/awic-server/Cargo.to
 
 - Linux (AWIC uses usbfs, sysfs and netlink directly).
 - Rust: [`rust-toolchain.toml`](../rust-toolchain.toml) pins the version; `rustup` picks it up.
-- Node.js 22 and npm, for the web UI. Without Node on the host, `make web-install` and
+- Node.js 22 or newer and npm, for the web UI. Without Node on the host, `make web-install` and
   `make web-build` run npm in a container.
 - The firmware package and the udev rules, as for the release binary ([README](../README.md#install));
   `make udev` installs the rules from the checkout.

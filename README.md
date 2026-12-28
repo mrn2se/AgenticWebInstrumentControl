@@ -34,8 +34,8 @@ its own native drivers. It loads the same open firmware sigrok uses, from the
 
 | Device | Supported models | ID | Confirmed |
 |---|---|---|---|
-| Logic analyzer | The common 8-channel, 24 MHz USB logic analyzers built on a Cypress FX2 and run with sigrok's fx2lafw firmware | `0925:3881` | 8 ch, D0-D7 |
-| Oscilloscope | FX2-based 2-channel USB oscilloscopes that take sigrok's fx2lafw-derived firmware | `04b4:602a` → `1d50:608e` | 2 ch, 48/30/24/16/8/4/1 MHz, 500/200/100 kHz |
+| Logic analyzer | The common 8-channel, 24 MHz USB logic analyzers built on a Cypress FX2 and run with sigrok's fx2lafw firmware | `0925:3881` | 8 ch, D0-D7, up to 16 MHz (24 MHz is not offered: it stalls too often on a shared USB bus) |
+| Oscilloscope | FX2-based 2-channel USB oscilloscopes that take sigrok's fx2lafw-derived firmware | `04b4:602a` → `1d50:608e` | 2 ch, 16/8/4/1 MHz, 500/200/100 kHz (16 MHz can lose samples; 48/30/24 MHz exceed what USB sustains and are refused) |
 
 Which models these are: sigrok's device notes, under
 [fx2lafw](https://github.com/miek/libsigrok/blob/master/README.devices#L40) for the logic
@@ -231,7 +231,8 @@ GET /api/render?capture=capture://...&kind=eye&channels=0
 | `anomalies` | the intervals that do not fit, and where they are | which timestamps are worth looking at |
 
 Every view returns its numbers as well as the picture, plus `findings` located in time. One second
-of an SSD1306's I²C clock at 24 MS/s — 21 046 periods — comes back as five lines:
+of an SSD1306's I²C clock — 21 046 periods, recorded at 24 MS/s before AWIC limited the analyzer to
+16 — comes back as five lines:
 
 ```
 population_1  1.13 us  99.4 %   the clock
@@ -250,7 +251,7 @@ code, no NI-VISA install:
 import pyvisa
 instr = pyvisa.ResourceManager("@py").open_resource("TCPIP::<host>::5025::SOCKET")
 instr.read_termination = "\n"          # the write side can stay at pyvisa's default "\r\n"
-print(instr.query("*IDN?"))            # AWIC,awic,0,0.1.0
+print(instr.query("*IDN?"))            # AWIC,awic,0,<version>
 print(instr.query("INST:CAT?"))        # "3-3.4.2","3-3.4.1.1"
 instr.write('INST:SEL "3-3.4.2"')
 instr.write("ACQ:RATE 8E6; :ACQ:CHAN (@1); :ACQ:RANG 2.5; :ACQ:SAMP 100000")
@@ -258,6 +259,10 @@ instr.write("SYST:COMM:ERR:INL ON")    # so a failed query answers instead of ti
 print(instr.query("ACQ:STAR"))         # capture://...
 print(instr.query("MEAS:FREQ? CH1"))   # 1.0002E+3
 ```
+
+**Channel numbers start at 1 in SCPI**, for digital channels too: `(@1)` and `CH1` are D0 on the logic
+analyzer and CH1 on the oscilloscope. MCP tools and `/api/render` count from 0 (D0 and CH1 are both
+`0`). Patterns use the names on the instrument (`D0`, `CH1`) everywhere.
 
 The IEEE 488.2 mandatory command set and SCPI-99's required subsystems are all there, so a generic
 driver's startup sequence works as written. [tools/visa](tools/visa/README.md) checks conformance
@@ -298,7 +303,9 @@ are responsible for where and how it runs.
   registry signature verifies ([docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#6-releases)). This rules
   out known problems, not unknown ones.
 
-Report security problems through a [GitHub issue](https://github.com/mrn2se/AgenticWebInstrumentControl/issues).
+Report security problems privately through
+[GitHub's vulnerability report form](https://github.com/mrn2se/AgenticWebInstrumentControl/security/advisories/new),
+not in a public issue.
 
 ## No warranty
 

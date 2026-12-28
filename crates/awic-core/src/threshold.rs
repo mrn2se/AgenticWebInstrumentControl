@@ -1,4 +1,4 @@
-//! Analog capture to digital transitions (GitHub issue #7, "Decoding analog
+//! Analog capture to digital transitions ("Decoding analog
 //! captures"): the front end that lets a protocol decoder, which consumes
 //! `(sample_index, packed byte)` transitions, read a line off an oscilloscope
 //! capture.

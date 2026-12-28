@@ -203,7 +203,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
                 forever: the capture store keeps at most 32 captures / 512 MB, oldest dropped \
                 first (a handle that was dropped answers `capture_evicted`, not \
                 `capture_not_found`). Example: \
-                {\"device\":\"3-3.4.2\"} after configuring 1,048,576 samples at 24 MHz might return \
+                {\"device\":\"3-3.4.2\"} after configuring 1,048,576 samples at 8 MHz might return \
                 {\"capture\":\"capture://...\",\"channels\":[{\"channel\":0,\"results\":\
                 [{\"kind\":\"frequency\",\"value\":999.98,\"unit\":\"Hz\"}, ...]}]}.",
             input_schema: object_schema(
@@ -802,7 +802,7 @@ impl RenderLink {
 
 /// `sample0`/`sample1` (sample numbers from the capture's start, as
 /// `decode` reports them) as the `t0_s`/`t1_s` the window takes, or the
-/// times given (issue #32: zooming onto a decoded byte took hand
+/// times given (zooming onto a decoded byte took hand
 /// arithmetic). Each is nudged a quarter sample inwards, so the server's
 /// rounding — `round`, or `floor` at the start and `ceil` at the end — lands
 /// on exactly the sample asked for.

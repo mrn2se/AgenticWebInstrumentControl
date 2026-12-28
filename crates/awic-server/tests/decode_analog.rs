@@ -1,4 +1,4 @@
-//! `capture.decode` on analog captures (GitHub issue #7): synthetic UART,
+//! `capture.decode` on analog captures: synthetic UART,
 //! I²C and SPI waveforms with noise, cut into logic levels by
 //! `awic_core::threshold` and decoded by the unchanged decoders.
 

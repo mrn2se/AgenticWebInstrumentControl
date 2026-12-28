@@ -241,7 +241,7 @@ impl McpHost {
     }
 
     /// A stored capture's sample rate, for turning sample numbers into the
-    /// times the window parameters take (issue #32).
+    /// times the window parameters take.
     pub fn capture_rate_hz(&self, capture: &str) -> Result<u64, McpToolError> {
         let capture_id: CaptureId = capture
             .parse()
