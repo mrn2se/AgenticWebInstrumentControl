@@ -90,6 +90,8 @@ root's image store first if it is not there.
 
 The default `bind` is `127.0.0.1:8080`. To reach AWIC from the LAN bind `0.0.0.0:8080`, and set
 `[auth] token` unless the network is trusted: anyone who reaches the port can switch USB power.
+SCPI cannot check the token, so with one set it stays on the host's 127.0.0.1 unless
+`[server] scpi_host` opens it.
 
 ## Connecting an agent
 

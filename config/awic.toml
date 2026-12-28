@@ -14,6 +14,11 @@ bind = "127.0.0.1:8080"
 # SCPI over TCP (separate port)
 scpi_port = 5025
 
+# Host or address the SCPI port listens on. Default: the host in `bind`, or
+# 127.0.0.1 when [auth] token is set, because SCPI cannot check a token. Setting
+# this opens SCPI to everyone who can reach that address, token or not.
+# scpi_host = "0.0.0.0"
+
 # Directory holding the built frontend (Vite output).
 # Matches the Containerfile's final COPY destination.
 static_dir = "/usr/share/awic/dist"
@@ -22,6 +27,9 @@ static_dir = "/usr/share/awic/dist"
 # /mcp. Browsers do not protect WebSockets with the same-origin policy, so any
 # web page you visit could otherwise drive the bench. Scripts and MCP clients
 # send no Origin header and are not affected. Default: the Vite dev server.
+# Without a token, also list the origin here if you open AWIC under a public
+# DNS name (e.g. "http://bench.example.com:8080"); IP addresses and local names
+# (bench, bench.local, bench.lan) work as they are.
 # allowed_origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 # Writable directory for the server's own session state (e.g. which USB ports
@@ -46,7 +54,9 @@ static_dir = "/usr/share/awic/dist"
 # Authentication (Optional)
 # ==============================================================================
 [auth]
-# Optional bearer token for web UI and MCP transport.
+# Optional bearer token for the web UI and MCP. SCPI has no token: see
+# scpi_host above. A browser asks for it once and keeps it in a cookie. It must
+# not be empty.
 # If unset (the default), the service accepts unauthenticated connections.
 # [CUSTOMIZE] Set to a strong random value if your bench is on an untrusted network.
 # Example: `token = "$(python3 -c 'import secrets; print(secrets.token_hex(16))')"`

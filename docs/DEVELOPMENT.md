@@ -151,7 +151,8 @@ make run-lan          # the same on all interfaces: HTTP 0.0.0.0:8080, SCPI 0.0.
 
 `run-backend` uses [`config/awic.toml`](../config/awic.toml) with the web UI from `web/dist` and the
 session state in `./state`. Server arguments and settings pass through:
-`make run-backend ARGS="--set recorder.memory_mb=512"`, `AWIC_AUTH__TOKEN=secret make run-lan`.
+`make run-backend ARGS="--set recorder.memory_mb=512"`, `AWIC_AUTH__TOKEN=secret make run-lan`
+(with a token, SCPI stays on 127.0.0.1 unless `server.scpi_host` opens it).
 
 | Target | Does |
 |---|---|

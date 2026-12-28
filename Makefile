@@ -88,7 +88,8 @@ run-backend: backend frontend
 	./target/release/awic $(ARGS)
 
 # Same as run-backend, but listening on all network interfaces (HTTP on
-# 0.0.0.0:8080, SCPI on 0.0.0.0:5025). No auth unless [auth] token is set.
+# 0.0.0.0:8080, SCPI on 0.0.0.0:5025). No auth unless [auth] token is set,
+# which also keeps SCPI on 127.0.0.1 unless [server] scpi_host opens it.
 run-lan: export AWIC_SERVER__BIND = 0.0.0.0:8080
 run-lan: run-backend
 

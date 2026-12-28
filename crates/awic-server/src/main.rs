@@ -54,7 +54,14 @@ async fn main() -> anyhow::Result<()> {
 
     let config = load_config(&serve_args)?;
     let bind = config.server.bind.clone();
-    let scpi_bind = scpi_bind_addr(&bind, config.server.scpi_port);
+    let scpi_bind = config.scpi_bind_addr();
+    if config.auth.token.is_some() {
+        tracing::info!(
+            %scpi_bind,
+            "auth.token protects the web UI and /mcp; SCPI has no token, so it stays on \
+             this machine unless server.scpi_host opens it"
+        );
+    }
 
     // The virtual bench (`--sim`): a simulated board whose instruments,
     // hub and console join the real ones.
@@ -169,17 +176,6 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!("awic-server stopped");
     Ok(())
-}
-
-/// The SCPI listener's address: `server.bind`'s host, `server.scpi_port`
-/// (SPEC §9: "same host as `server.bind`"). `server.bind` is `host:port`
-/// (never a bracketed IPv6 literal in any config this project ships), so
-/// splitting on the last `:` and swapping the port is exact.
-fn scpi_bind_addr(bind: &str, scpi_port: u16) -> String {
-    match bind.rsplit_once(':') {
-        Some((host, _port)) => format!("{host}:{scpi_port}"),
-        None => format!("{bind}:{scpi_port}"),
-    }
 }
 
 /// `[serial].tty_dir` if set; otherwise `/host/dev` if it exists (the
@@ -319,16 +315,4 @@ async fn shutdown_signal(state: AppState) {
 
     tracing::info!("shutdown signal received, stopping captures and closing sockets");
     state.shutdown().await;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scpi_bind_swaps_the_port_but_keeps_the_host() {
-        assert_eq!(scpi_bind_addr("127.0.0.1:8080", 5025), "127.0.0.1:5025");
-        assert_eq!(scpi_bind_addr("0.0.0.0:8080", 5025), "0.0.0.0:5025");
-        assert_eq!(scpi_bind_addr("localhost", 5025), "localhost:5025");
-    }
 }
