@@ -1730,7 +1730,15 @@ No authentication by default, free binding, LAN access wanted. Implemented as as
 recorded once here rather than discovered later.
 
 - An **optional token** (R-01): if `auth.token` is set in config, both the web UI and `/mcp`
-  require it. Unset by default, so the out-of-the-box behaviour is exactly what you chose.
+  require it. Unset by default, so the out-of-the-box behaviour is exactly what you chose. It is
+  always text (`123456` is a token, not a number), and an empty one is refused at start.
+- **Browsers sign in with a cookie.** A page cannot attach a header to the scripts, images and
+  WebSocket it loads, so a page load with `?token=…`, or the form an unauthenticated page load gets,
+  is answered with an `HttpOnly`, `SameSite=Strict` cookie and a redirect that drops the token from
+  the URL. `Authorization: Bearer` and `?token=` keep working for every other client.
+- **SCPI has no token.** Standard VISA clients cannot send one, so with `auth.token` set the SCPI
+  port listens on loopback only, whatever `server.bind` says. `server.scpi_host` overrides that, and
+  opens SCPI to everyone who can reach the address.
 - The service can cut USB power and command PSU output. These are **physical effects**, so
   exposure is not only a confidentiality question.
 - Soft limits and port protection are enforced in core and are therefore the real boundary.
@@ -1746,6 +1754,16 @@ page the user merely visits could open `ws://127.0.0.1:8080/ws` and switch USB p
 `/mcp` therefore refuse a request whose `Origin` header is neither the server's own (its `Host`) nor
 listed in `[server] allowed_origins` (default: the Vite dev server). Requests without `Origin` —
 scripts, MCP clients, `awic mcp-stdio` — are unaffected; this is not authentication, the token is.
+
+With DNS rebinding a website points its own name at the server, and `Origin` and `Host` then agree.
+So without a token, a matching `Host` must also be an IP address or a name no website can own:
+without dots, or under `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`, `.intranet`,
+`.localdomain` or `.localhost`. A bench under a public name needs an `allowed_origins` entry, or a
+token, which the browser would not send for the website's name.
+
+A page can also POST to the SCPI port, where each line of the body would run as a command. A
+connection whose first line is an HTTP request line is therefore closed, as is one that sends 64 KiB
+without a newline.
 
 **Bounded sessions.** `/mcp` keeps at most 32 sessions and evicts the least recently used; a client
 whose session was evicted re-initializes, as the MCP transport expects.

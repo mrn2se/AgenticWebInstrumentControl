@@ -340,3 +340,44 @@ async fn decode_list_and_decode_capture_over_real_tcp() {
     let after_err = query(&mut write_half, &mut reader, "SYST:ERR?").await;
     assert_eq!(after_err, r#"0,"No error""#, "{decoded}");
 }
+
+/// Sends `bytes` and expects the server to close the connection without
+/// having answered anything.
+async fn closed_without_an_answer(addr: std::net::SocketAddr, bytes: &[u8]) {
+    use tokio::io::AsyncReadExt;
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    // The server may close, and so reset, before everything is written.
+    let _ = stream.write_all(bytes).await;
+    let mut answer = Vec::new();
+    let _ = timeout(Duration::from_secs(5), stream.read_to_end(&mut answer))
+        .await
+        .expect("the server should close the connection");
+    assert_eq!(String::from_utf8_lossy(&answer), "");
+}
+
+#[tokio::test]
+async fn an_http_request_is_refused_before_its_body_runs() {
+    let (addr, _) = spawn_server_at().await;
+    closed_without_an_answer(
+        addr,
+        b"POST /;*IDN? HTTP/1.1\r\nHost: 127.0.0.1:5025\r\n\r\n*IDN?\n",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_endless_line_is_cut_off_and_a_long_one_is_not() {
+    let (addr, _) = spawn_server_at().await;
+    closed_without_an_answer(addr, &vec![b'A'; 2 * listener::MAX_LINE_BYTES]).await;
+
+    let mut line = vec![b' '; listener::MAX_LINE_BYTES - 6];
+    line.extend_from_slice(b"*IDN?\n");
+    let mut stream = BufReader::new(TcpStream::connect(addr).await.unwrap());
+    stream.write_all(&line).await.unwrap();
+    let mut answer = String::new();
+    timeout(Duration::from_secs(5), stream.read_line(&mut answer))
+        .await
+        .expect("a line within the limit is answered")
+        .unwrap();
+    assert!(answer.starts_with("AWIC,"), "{answer}");
+}

@@ -212,9 +212,10 @@ test points, for trying AWIC, and for demos, with no hardware (crate `awic-sim`)
 ## Security (M10)
 
 - No authentication by default; an optional bearer token (`[auth] token`) protects both the UI and
-  `/mcp`.
-- `/ws` and `/mcp` refuse requests from foreign browser origins, so a visited web page cannot
-  drive the bench.
+  `/mcp`. A browser signs in once and keeps a cookie.
+- SCPI has no token, so a configured one keeps it on loopback unless `[server] scpi_host` opens it.
+- `/ws` and `/mcp` refuse requests from foreign browser origins, DNS rebinding included, and the
+  SCPI port refuses HTTP requests, so a visited web page cannot drive the bench.
 - At most 32 MCP sessions, least recently used evicted.
 - Port protection and soft limits are enforced in the core for every transport.
 

@@ -7,7 +7,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 
@@ -16,8 +16,12 @@ use awic_scpi::Engine;
 use super::ServerHost;
 use crate::state::AppState;
 
-/// Binds `bind_addr` (`server.bind`'s host with `server.scpi_port`, SPEC
-/// §9) and serves SCPI connections until the server's shutdown signal fires.
+/// The longest command line accepted, terminator included. A client that
+/// sends more without a newline is disconnected rather than buffered without
+/// bound.
+pub const MAX_LINE_BYTES: usize = 64 * 1024;
+
+/// Binds `bind_addr` ([`awic_core::Config::scpi_bind_addr`], SPEC §9, §12) and serves SCPI connections until the server's shutdown signal fires.
 pub async fn serve(state: AppState, bind_addr: String) -> std::io::Result<()> {
     let listener = TcpListener::bind(&bind_addr).await?;
     tracing::info!(bind = %bind_addr, "awic-scpi listening");
@@ -52,6 +56,15 @@ pub async fn serve_on(state: AppState, listener: TcpListener) -> std::io::Result
     }
 }
 
+/// Whether a connection's first line is an HTTP request line. A browser page
+/// may POST to any port, and without this the lines of its body would run as
+/// commands: a website driving the bench (SPEC §12). The request line always
+/// comes first and ends in the version, whatever path the page chose.
+fn is_http_request(line: &str) -> bool {
+    line.rsplit_once(' ')
+        .is_some_and(|(_, version)| version.starts_with("HTTP/"))
+}
+
 /// One SCPI TCP client's whole lifetime: read a line, run it through the
 /// engine, write back whatever it produced (SPEC §9 gives no explicit
 /// framing for the response beyond "line-oriented", so one `\n`-terminated
@@ -71,18 +84,28 @@ async fn handle_connection(
     let (reader, mut writer) = socket.into_split();
     let mut reader = BufReader::new(reader);
     let mut line = String::new();
+    let mut first = true;
     loop {
         line.clear();
+        let mut limited = (&mut reader).take(MAX_LINE_BYTES as u64);
         tokio::select! {
             biased;
             _ = shutdown.recv() => break,
-            result = reader.read_line(&mut line) => {
+            result = limited.read_line(&mut line) => {
                 match result {
                     Ok(0) => break, // client closed its write side
+                    Ok(n) if n == MAX_LINE_BYTES && !line.ends_with('\n') => {
+                        tracing::warn!(%peer, "scpi line too long, closing the connection");
+                        break;
+                    }
                     Ok(_) => {
                         let text = line.trim_end_matches(['\r', '\n']);
                         if text.is_empty() {
                             continue;
+                        }
+                        if std::mem::take(&mut first) && is_http_request(text) {
+                            tracing::warn!(%peer, "refused an HTTP request on the scpi port");
+                            break;
                         }
                         if let Some(response) = engine.execute_line(text).await {
                             let mut out = response.into_bytes();

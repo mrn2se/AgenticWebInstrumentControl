@@ -19,6 +19,18 @@ use serde::{Deserialize, Serialize};
 /// Prefix of the environment variables that override settings.
 const ENV_PREFIX: &str = "AWIC_";
 
+const TOKEN_KEY: &str = "auth.token";
+
+/// The token as text. Environment and `--set` values parse like TOML, which
+/// turns a token such as `123456` or `true` into a number or a boolean; a
+/// token is always the characters given. Quotes around it are still removed.
+fn token_text(raw: &str) -> String {
+    match raw.parse::<Value>() {
+        Ok(Value::String(_, text)) => text,
+        _ => raw.to_string(),
+    }
+}
+
 /// Top-level configuration. Each layer overrides the ones before it: the
 /// built-in defaults, a TOML file, `AWIC_`-prefixed environment variables
 /// (`AWIC_SERVER__BIND=...`, double underscore separates nesting), then
@@ -87,13 +99,23 @@ impl Config {
             figment = figment.merge(Toml::file(path));
         }
         figment = figment.merge(Env::prefixed(ENV_PREFIX).split("__"));
+        if let Some((_, raw)) = Env::prefixed(ENV_PREFIX)
+            .iter()
+            .find(|(key, _)| key == "auth__token")
+        {
+            figment = figment.merge(Serialized::default(TOKEN_KEY, token_text(&raw)));
+        }
         for (key, value) in overrides {
             Self::check_key(key).map_err(|msg| Box::new(figment::Error::from(msg)))?;
+            if key == TOKEN_KEY {
+                figment = figment.merge(Serialized::default(key, token_text(value)));
+                continue;
+            }
             let value: Value = value.parse().expect("infallible");
             figment = figment.merge(Serialized::default(key, value));
         }
         let cfg: Self = figment.extract().map_err(Box::new)?;
-        cfg.reject_removed_sections()
+        cfg.reject_removed_sections()?.reject_empty_token()
     }
 
     /// `Ok` if `key` (`section.key`, or a whole `section`) names a setting.
@@ -140,6 +162,27 @@ impl Config {
             .collect()
     }
 
+    /// The SCPI listener's address (SPEC §9, §12): `server.scpi_host` if set,
+    /// else `server.bind`'s host, or loopback when that is reachable from
+    /// elsewhere and a token is configured, since SCPI cannot check it.
+    pub fn scpi_bind_addr(&self) -> String {
+        let bind = &self.server.bind;
+        let bind_host = bind
+            .rsplit_once(':')
+            .map_or(bind.as_str(), |(host, _)| host);
+        let host = match &self.server.scpi_host {
+            Some(host) => host.as_str(),
+            None if self.auth.token.is_some() && !is_loopback(bind_host) => "127.0.0.1",
+            None => bind_host,
+        };
+        // A bare IPv6 address needs brackets in front of a port.
+        if host.parse::<std::net::Ipv6Addr>().is_ok() {
+            format!("[{host}]:{}", self.server.scpi_port)
+        } else {
+            format!("{host}:{}", self.server.scpi_port)
+        }
+    }
+
     /// Loads config from an in-memory TOML document — used by tests and by
     /// callers that already have the file contents.
     pub fn from_toml_str(toml: &str) -> Result<Self, Box<figment::Error>> {
@@ -147,7 +190,25 @@ impl Config {
             .merge(Toml::string(toml))
             .extract()
             .map_err(Box::new)?;
-        cfg.reject_removed_sections()
+        cfg.reject_removed_sections()?.reject_empty_token()
+    }
+
+    /// Refuses `auth.token = ""`, most likely a secret that was never filled
+    /// in. Taking it as a token would let `?token=` in, and taking it as "no
+    /// token" would silently run the server open.
+    fn reject_empty_token(self) -> Result<Self, Box<figment::Error>> {
+        if self
+            .auth
+            .token
+            .as_deref()
+            .is_some_and(|t| t.trim().is_empty())
+        {
+            return Err(Box::new(figment::Error::from(
+                "auth.token is empty: set a token, or leave the setting out to run without one"
+                    .to_string(),
+            )));
+        }
+        Ok(self)
     }
 
     /// Refuses the removed `[usb]` section (`[[usb.switchable]]`). Switchable
@@ -168,6 +229,15 @@ impl Config {
     }
 }
 
+fn is_loopback(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// `[server]`: HTTP/WS bind address, SCPI port, and the built frontend's
 /// location (SPECIFICATION.md §1.1, §9, §11).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -180,6 +250,11 @@ pub struct ServerConfig {
     /// spec's own examples; exposed as config in case a bench already uses
     /// that port for something else.
     pub scpi_port: u16,
+    /// Host or address the SCPI port listens on. `None` (the default) follows
+    /// `bind`, except that a configured `auth.token` keeps SCPI on loopback:
+    /// the protocol has no way to present the token
+    /// ([`Config::scpi_bind_addr`], SPECIFICATION.md §12).
+    pub scpi_host: Option<String>,
     /// Directory the built frontend (`vite build` output) is served from.
     pub static_dir: String,
     /// Writable directory for session state the server keeps across restarts
@@ -201,6 +276,7 @@ impl Default for ServerConfig {
         Self {
             bind: "127.0.0.1:8080".to_string(),
             scpi_port: 5025,
+            scpi_host: None,
             static_dir: "/usr/share/awic/dist".to_string(),
             state_dir: default_state_dir(),
             allowed_origins: vec![
@@ -511,6 +587,46 @@ mod tests {
     }
 
     #[test]
+    fn a_token_is_text_whatever_it_looks_like() {
+        for token in ["123456", "0123", "true", "1e5", "[a]", "s3cret"] {
+            let set = [("auth.token".to_string(), token.to_string())];
+            let cfg = Config::load_layered(None, &set).unwrap();
+            assert_eq!(cfg.auth.token.as_deref(), Some(token));
+        }
+        assert_eq!(token_text("\"123\""), "123");
+    }
+
+    #[test]
+    fn an_empty_token_is_refused() {
+        for token in ["", "  ", "\"\""] {
+            let set = [("auth.token".to_string(), token.to_string())];
+            let err = Config::load_layered(None, &set).unwrap_err();
+            assert!(err.to_string().contains("auth.token is empty"), "{err}");
+        }
+        assert!(Config::from_toml_str("[auth]\ntoken = \"\"\n").is_err());
+    }
+
+    #[test]
+    fn scpi_follows_bind_unless_a_token_or_scpi_host_says_otherwise() {
+        let addr = |bind: &str, token: Option<&str>, host: Option<&str>| {
+            let mut cfg = Config::default();
+            cfg.server.bind = bind.to_string();
+            cfg.auth.token = token.map(str::to_string);
+            cfg.server.scpi_host = host.map(str::to_string);
+            cfg.scpi_bind_addr()
+        };
+        assert_eq!(addr("127.0.0.1:8080", None, None), "127.0.0.1:5025");
+        assert_eq!(addr("0.0.0.0:8080", None, None), "0.0.0.0:5025");
+        assert_eq!(addr("localhost", None, None), "localhost:5025");
+        assert_eq!(addr("0.0.0.0:8080", Some("t"), None), "127.0.0.1:5025");
+        assert_eq!(addr("[::]:8080", Some("t"), None), "127.0.0.1:5025");
+        assert_eq!(addr("[::1]:8080", Some("t"), None), "[::1]:5025");
+        let open = Some("0.0.0.0");
+        assert_eq!(addr("0.0.0.0:8080", Some("t"), open), "0.0.0.0:5025");
+        assert_eq!(addr("127.0.0.1:8080", None, Some("::1")), "[::1]:5025");
+    }
+
+    #[test]
     fn overrides_apply_without_a_config_file() {
         let overrides = [("recorder.memory_mb".to_string(), "64".to_string())];
         let missing = Path::new("/nonexistent/awic.toml");
@@ -539,6 +655,7 @@ mod tests {
             "server.bind",
             "server.allowed_origins",
             "auth.token",
+            "server.scpi_host",
             "serial.tty_dir",
             "psu.limits",
             "watcher.mode",

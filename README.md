@@ -274,8 +274,13 @@ are responsible for where and how it runs.
   TCP for SCPI) and no user management. Keep the default `127.0.0.1` bind, or bind only to a
   network you trust. **Never expose AWIC on an unprotected network or the internet.** The optional
   `[auth] token` is a shared secret sent in clear text; it keeps out casual access, not an attacker
-  on the same network. `/ws` and `/mcp` refuse requests from foreign browser origins, so a web page
-  you visit cannot drive the bench, but that is not authentication either.
+  on the same network. It covers the web UI, its API and `/mcp`, **not SCPI**, which has no way to
+  send one: with a token set, port 5025 stays on this machine unless you open it with
+  `[server] scpi_host`. A browser asks for the token once, or takes it from `http://<host>:8080/?token=<token>`.
+  `/ws` and `/mcp` refuse requests from foreign browser origins and the SCPI port refuses HTTP, so a
+  web page you visit cannot drive the bench, but that is not authentication either. Without a token
+  the UI works under an IP address or a local name (`bench`, `bench.local`, `bench.lan`); list any
+  other name in `[server] allowed_origins`.
 - **Hardware safety.** AWIC switches USB port power and writes to whatever is attached, also when an
   AI agent decides to. Port protection (ports that feed a hub, a keyboard, a disk or Bluetooth are
   locked by default) reduces mistakes; it does not make it safe. Make sure nothing on the bench can be damaged,
