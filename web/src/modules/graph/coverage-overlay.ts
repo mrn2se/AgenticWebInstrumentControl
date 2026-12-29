@@ -31,7 +31,7 @@ export class CoverageOverlay {
     host.innerHTML = `
       <div data-part="regions" class="absolute inset-0"></div>
       <div data-part="bar" hidden class="awic-loading-bar absolute inset-x-0 top-0 h-[3px] overflow-hidden"></div>
-      <span data-part="before" class="${LABEL} left-1"></span>
+      <span data-part="before" class="${LABEL} left-8"></span>
       <span data-part="after" class="${LABEL} right-1"></span>
       <span data-part="note" class="${LABEL} left-1/2 -translate-x-1/2 whitespace-nowrap"></span>`;
     const part = (name: string): HTMLElement => host.querySelector<HTMLElement>(`[data-part="${name}"]`)!;
