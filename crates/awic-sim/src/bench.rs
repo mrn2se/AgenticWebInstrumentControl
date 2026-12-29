@@ -201,6 +201,15 @@ fn test_point_of(net: Net) -> &'static str {
         .expect("every net has a test point")
 }
 
+/// Details of a virtual device: its type, and nothing invented beyond it.
+fn virtual_details(kind: &str) -> Option<Box<awic_proto::UsbDeviceDetails>> {
+    Some(Box::new(awic_proto::UsbDeviceDetails {
+        kind: Some(kind.to_string()),
+        manufacturer: Some("AWIC (simulated)".to_string()),
+        ..Default::default()
+    }))
+}
+
 impl SimBench {
     pub fn new(settings: &SimSettings) -> Result<Self, String> {
         let seed = if settings.seed == 0 {
@@ -463,7 +472,7 @@ impl SimBench {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let leaf = |id: DeviceId, product: &str, instrument: bool| UsbTreeNode {
+        let leaf = |id: DeviceId, product: &str, kind: &str, instrument: bool| UsbTreeNode {
             bus: id.bus,
             port_path: id.port_path.clone(),
             vid: id.vid,
@@ -474,6 +483,7 @@ impl SimBench {
             ppps: None,
             is_instrument: instrument,
             ports: Vec::new(),
+            details: virtual_details(kind),
         };
         let ports = (1..=4u8)
             .map(|number| {
@@ -481,17 +491,27 @@ impl SimBench {
                 let m = meta.get(&number).cloned().unwrap_or_default();
                 let locked = m.locked == Some(true);
                 let protection = locked.then(|| "locked by you".to_string());
-                let device = on.then(|| match number {
+                let attached = match number {
                     PORT_BOARD => Some(leaf(
                         Self::board_id(),
                         "AWIC trainer board (virtual) — USB-UART",
+                        "Serial port",
                         false,
                     )),
-                    PORT_LOGIC => Some(leaf(Self::logic_id(), LOGIC_LABEL, true)),
-                    PORT_SCOPE => Some(leaf(Self::scope_id(), SCOPE_LABEL, true)),
-                    PORT_LOGIC2 => Some(leaf(Self::logic2_id(), LOGIC2_LABEL, true)),
+                    PORT_LOGIC => Some(leaf(Self::logic_id(), LOGIC_LABEL, "Logic analyzer", true)),
+                    PORT_SCOPE => Some(leaf(Self::scope_id(), SCOPE_LABEL, "Oscilloscope", true)),
+                    PORT_LOGIC2 => Some(leaf(
+                        Self::logic2_id(),
+                        LOGIC2_LABEL,
+                        "Logic analyzer",
+                        true,
+                    )),
                     _ => None,
-                });
+                };
+                let last_device = attached
+                    .as_ref()
+                    .filter(|_| !on)
+                    .and_then(|d| d.product.clone());
                 UsbPort {
                     number,
                     power: Some(on),
@@ -504,7 +524,8 @@ impl SimBench {
                     label: m.label,
                     dut: m.dut,
                     switchable: !locked,
-                    device: device.flatten().map(Box::new),
+                    device: attached.filter(|_| on).map(Box::new),
+                    last_device,
                 }
             })
             .collect();
@@ -520,6 +541,7 @@ impl SimBench {
             ppps: Some(true),
             is_instrument: false,
             ports,
+            details: virtual_details("Hub"),
         };
         UsbTreeNode {
             bus: SIM_BUS,
@@ -543,10 +565,12 @@ impl SimBench {
                 dut: false,
                 switchable: false,
                 non_switchable_reason: Some(
-                    "this hub does not support per-port power switching".to_string(),
+                    "the hub this port is on cannot switch single ports".to_string(),
                 ),
                 device: Some(Box::new(hub)),
+                last_device: None,
             }],
+            details: virtual_details("Virtual bench"),
         }
     }
 

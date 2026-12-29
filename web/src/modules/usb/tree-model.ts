@@ -1,4 +1,4 @@
-import type { DeviceInfo, DeviceState, UsbPort, UsbTreeNode, UsbTreeResult } from "../../proto/types";
+import type { DeviceInfo, DeviceState, UsbDeviceDetails, UsbPort, UsbTreeNode, UsbTreeResult } from "../../proto/types";
 
 /**
  * Pure view-model layer for the USB device tree (SPECIFICATION.md §4.1,
@@ -74,6 +74,11 @@ export interface PortRow {
   readonly pid: number | null;
   readonly product: string | null;
   readonly speed: string | null;
+  /** The device's type in words, e.g. "Serial port". `null` when its descriptors do not say. */
+  readonly kind: string | null;
+  readonly details: UsbDeviceDetails | null;
+  /** What was on this port before it was switched off; only set while it is off. */
+  readonly lastDevice: string | null;
   /** Number of ports this hub reports, i.e. its own `ports.length`. `null` for non-hubs and empty ports. */
   readonly portCount: number | null;
   readonly ppps: boolean | null;
@@ -160,6 +165,9 @@ function deviceRow(node: UsbTreeNode, depth: number, hasToggle: boolean, portInf
     pid: node.pid,
     product: node.product ?? null,
     speed: node.speed ?? null,
+    kind: node.details?.kind ?? null,
+    details: node.details ?? null,
+    lastDevice: null,
     portCount: node.is_hub ? node.ports.length : null,
     ppps: node.ppps ?? null,
     power: portInfo ? portInfo.power : null,
@@ -194,6 +202,9 @@ function emptyPortRow(port: UsbPort, parent: UsbTreeNode, depth: number, parentH
     pid: null,
     product: null,
     speed: null,
+    kind: null,
+    details: null,
+    lastDevice: port.last_device ?? null,
     portCount: null,
     ppps: null,
     power: info.power,
@@ -261,6 +272,10 @@ function rowsEqual(a: PortRow, b: PortRow): boolean {
     a.pid === b.pid &&
     a.product === b.product &&
     a.speed === b.speed &&
+    a.label === b.label &&
+    a.dut === b.dut &&
+    a.lastDevice === b.lastDevice &&
+    JSON.stringify(a.details) === JSON.stringify(b.details) &&
     a.portCount === b.portCount &&
     a.ppps === b.ppps &&
     a.power === b.power &&

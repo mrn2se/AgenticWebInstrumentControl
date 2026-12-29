@@ -1068,6 +1068,23 @@ export class DemoSocket implements SocketLike {
       case "usb.power":
         server.setPortPower(req.hub, req.port, req.on);
         return { hub: req.hub, port: req.port, on: req.on };
+      case "usb.cycle": {
+        const offMs = Math.min(Math.max(req.off_ms ?? 1000, 50), 30_000);
+        server.setPortPower(req.hub, req.port, false);
+        return new Promise((resolve) => setTimeout(resolve, offMs)).then(() => {
+          server.setPortPower(req.hub, req.port, true);
+          const port = server.usb.port(req.hub, req.port);
+          const back = port?.device ? { device: port.device, enumerated_after_s: 0.4 } : {};
+          return { hub: req.hub, port: req.port, off_ms: offMs, ...back, label: port?.label ?? null, dut: port?.dut ?? false };
+        });
+      }
+      case "usb.label": {
+        if (!server.usb.port(req.hub, req.port)) throw new DemoError("not_found", `no port ${req.port} on hub ${req.hub}`);
+        const named = server.usb.setLabel(req.hub, req.port, req.label ?? null, req.dut);
+        server.log(`usb.label hub=${req.hub} port=${req.port} label=${named.label ?? "none"} dut=${named.dut} origin=web`);
+        server.emit({ event: "usb.changed", device: `${req.hub}.${req.port}`, change: "protection" } as Omit<ServerEvent, "v">);
+        return { hub: req.hub, port: req.port, ...named };
+      }
       case "usb.protect": {
         server.usb.setChoice(req.hub, req.port, req.protected);
         const port = server.usb.port(req.hub, req.port);

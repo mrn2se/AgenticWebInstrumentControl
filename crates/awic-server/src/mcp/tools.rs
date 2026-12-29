@@ -55,7 +55,10 @@ pub fn tool_defs() -> Vec<ToolDef> {
                 currently protected against `set_usb_power` (`protected`, with `protection` \
                 explaining why — e.g. \"a hub is attached\" or \"HID device\"). Use this to find \
                 the `hub`/`port` arguments `set_usb_power` and `set_usb_port_protected` need. Takes \
-                no arguments. Example: a hub \"3-3\" whose port 4 has sub-hub \"3-3.4\" attached \
+                no arguments. A device's `details` give its type in words (`kind`, e.g. \"Serial \
+                port\"), maker, serial number, declared maximum current, and interfaces with their \
+                kernel drivers. A port that is switched off names the device last seen on it in \
+                `last_device`. Example: a hub \"3-3\" whose port 4 has sub-hub \"3-3.4\" attached \
                 shows that port as protected (cutting it would cut everything behind the sub-hub). \
                 `power` is what the hub controller reports: a hub with its own per-port power \
                 buttons can cut a port that still reads as on, and no command here turns it back \

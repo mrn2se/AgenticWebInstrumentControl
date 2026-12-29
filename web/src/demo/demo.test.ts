@@ -189,6 +189,19 @@ describe("the simulated server", () => {
     client.close();
   });
 
+  it("power-cycles and names a USB port", async () => {
+    const client = connect();
+    await flush();
+    const uart = async () => (await call(client.send("usb.tree", {}))).roots.find((r) => r.bus === 3)!.ports[1]!;
+    await call(client.send("usb.label", { hub: "3-3", port: 2, label: " Board A ", dut: true }));
+    expect(await uart()).toMatchObject({ label: "Board A", dut: true });
+    const cycled = await call(client.send("usb.cycle", { hub: "3-3", port: 2, off_ms: 50 }));
+    expect(cycled).toMatchObject({ off_ms: 50, label: "Board A", device: { pid: 0xea60 } });
+    await call(client.send("usb.power", { hub: "3-3", port: 2, on: false }));
+    expect(await uart()).toMatchObject({ power: false, device: null, last_device: "CP2102 USB to UART bridge" });
+    client.close();
+  });
+
   it("switches USB ports, respects protection, and takes devices with them", async () => {
     const client = connect();
     await flush();

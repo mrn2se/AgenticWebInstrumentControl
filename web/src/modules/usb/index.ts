@@ -3,11 +3,12 @@ import { registerModule } from "../../shell/registry";
 import { requestModuleActivation } from "../../shell/activation";
 import type { TerminalSourceInfo, UsbTreeResult } from "../../proto/types";
 import { toErrorInfo } from "../../ws/errors";
-import { UsbTreeModel, type PortRow, collisionNote } from "./tree-model";
+import { describeCycle, describeInterface, detailRows, deviceFacts, deviceName } from "./device-view";
+import { UsbTreeModel, type PortRow } from "./tree-model";
 import { PortPowerTracker, portKey } from "./port-power";
 import { toggleViewModel, type ToggleViewModel } from "./toggle-view";
 import { PortProtectTracker } from "./port-protect";
-import { lockChangeNeedsConfirmation, lockViewModel, protectedValueForChoice, type LockChoice, type LockViewModel } from "./lock-view";
+import { lockChangeNeedsConfirmation, lockViewModel, protectedValueForChoice, type LockChoice } from "./lock-view";
 import { serialSourceForDevice } from "./terminal-link";
 
 const TAG = "awic-module-usb";
@@ -15,57 +16,26 @@ const TAG = "awic-module-usb";
 const REASON_CLASS = "text-xs text-awic-fg-muted";
 const ERROR_CLASS = "text-xs text-awic-danger";
 
-/** One power state, one look — never just a bare "On"/"Off" word with no other cue. */
-const TOGGLE_BASE = "min-w-[4.5rem] rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors";
-const TOGGLE_ON = "border-awic-ok bg-awic-ok-bg text-awic-ok";
-const TOGGLE_OFF = "border-awic-border bg-awic-bg-raised text-awic-fg-muted";
-const TOGGLE_UNKNOWN = "border-awic-warn border-dashed bg-awic-warn-bg text-awic-warn";
-const TOGGLE_PENDING = "border-awic-border bg-awic-bg-raised text-awic-fg-muted";
+const BUTTON_CLASS =
+  "rounded-md border border-awic-border bg-awic-bg-raised px-2 py-0.5 text-xs enabled:hover:bg-awic-bg enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-55";
+
+/** The power switch: state is in the knob's position and the word as well as the color. */
+const SWITCH_BASE = "flex w-[7.25rem] items-center gap-2 rounded-md px-1 py-0.5 text-xs font-semibold";
+const TRACK_BASE = "flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors";
+
+/** The server answers a cycle after the off time (1 s) and up to 5 s of waiting for the device. */
+const CYCLE_TIMEOUT_MS = 20_000;
 
 const LOCK_BTN_BASE = "px-2 py-0.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-55";
 const LOCK_BTN_ACTIVE = "bg-awic-accent text-awic-accent-fg";
 const LOCK_BTN_INACTIVE = "bg-awic-bg-raised text-awic-fg-muted enabled:hover:bg-awic-bg enabled:cursor-pointer";
 
-function formatVidPid(vid: number, pid: number): string {
-  return `${vid.toString(16).padStart(4, "0")}:${pid.toString(16).padStart(4, "0")}`;
-}
-
-/**
- * What a port was named with `usb.label`, shown before the device itself:
- * bench wiring is the one thing the tree cannot discover, and the point of
- * the label is to be read *before* switching the port (live test F-08).
- */
-function describeLabel(row: PortRow): string {
-  if (!row.label && !row.dut) return "";
-  const name = row.label ?? "device under test";
-  return row.dut ? `[DUT] ${name}  ` : `${name}  `;
-}
-
-function describeIdentity(row: PortRow): string {
-  const named = describeLabel(row);
-  if (row.vid === null || row.pid === null) return `${named}unknown device`;
-  const vidPid = formatVidPid(row.vid, row.pid);
-  if (row.isHub) {
-    const ppps = row.ppps ? "ppps" : "no ppps";
-    const ports = row.portCount !== null ? `${row.portCount} ports` : "hub";
-    return `${named}${vidPid}  ${row.product ?? "USB hub"}, ${ports}, ${ppps}`;
-  }
-  return `${named}${vidPid}  ${row.product ?? "unknown device"}`;
-}
-
-function describePowerLabel(row: PortRow): string {
-  if (row.power === true) return "[powered]";
-  if (row.power === false) return "[off]";
-  return "";
-}
-
-/** Text + look for the power toggle button — one unmistakable state, never a bare "On". */
-function toggleButtonState(toggle: ToggleViewModel): { text: string; className: string } {
-  if (toggle.pending) return { text: "…", className: `${TOGGLE_BASE} ${TOGGLE_PENDING} cursor-wait opacity-70` };
-  const disabledLook = toggle.enabled ? "cursor-pointer" : "cursor-not-allowed opacity-60";
-  if (toggle.on === true) return { text: "On", className: `${TOGGLE_BASE} ${TOGGLE_ON} ${disabledLook}` };
-  if (toggle.on === false) return { text: "Off", className: `${TOGGLE_BASE} ${TOGGLE_OFF} ${disabledLook}` };
-  return { text: "Unknown", className: `${TOGGLE_BASE} ${TOGGLE_UNKNOWN} ${disabledLook}` };
+/** Text and look of the power switch. */
+function switchLook(toggle: ToggleViewModel): { text: string; track: string; knob: string } {
+  if (toggle.pending) return { text: "Wait…", track: "border-awic-border bg-awic-bg-raised justify-center", knob: "bg-awic-fg-muted" };
+  if (toggle.on === true) return { text: "On", track: "border-awic-ok bg-awic-ok justify-end", knob: "bg-awic-bg-raised" };
+  if (toggle.on === false) return { text: "Off", track: "border-awic-fg-muted bg-awic-bg justify-start", knob: "bg-awic-fg-muted" };
+  return { text: "Unknown", track: "border-awic-warn border-dashed bg-awic-warn-bg justify-center", knob: "bg-awic-warn" };
 }
 
 /**
@@ -85,6 +55,15 @@ class UsbTreeModule extends AwicModule {
   private readonly protect = new PortProtectTracker();
   private readonly rowElements = new Map<string, HTMLLIElement>();
   private readonly busHeaders = new Map<number, HTMLLIElement>();
+  /** What each row was last drawn from: an unchanged row is left alone, so
+   * an event elsewhere on the bus never disturbs a half-typed name. */
+  private readonly drawn = new Map<string, string>();
+  /** Rows whose details are open. */
+  private readonly opened = new Set<string>();
+  /** Outcome of the last power cycle, or the error of the last naming, by port. */
+  private readonly notes = new Map<string, { text: string; error: boolean }>();
+  /** Names typed but not saved yet, by row key. */
+  private readonly drafts = new Map<string, string>();
 
   // Assigned in `onInit()`, not the constructor: a custom element's
   // constructor must not leave `this` with attributes or children once
@@ -220,24 +199,55 @@ class UsbTreeModule extends AwicModule {
   }
 
   private handleToggle(row: PortRow): void {
-    if (!row.switchable || row.parentHub === null || row.portNumber === null) return;
-    const hub = row.parentHub;
-    const port = row.portNumber;
-    const key = portKey(hub, port);
-    const nextOn = !(row.power ?? false);
+    // The server's response (via a fresh usb.tree) is the sole source of
+    // truth for what the port actually does next; only "pending" shows now.
+    this.runPower(row, (hub, port) => this.ctx.ws.send("usb.power", { hub, port, on: !(row.power ?? false) }).then(() => null));
+  }
 
-    // Pending only; the server's response (via a fresh usb.tree fetch below)
-    // is the sole source of truth for what the port actually does next.
+  /** Off, a second's pause, on: in one server call, so nothing here can leave the port off halfway. */
+  private handleCycle(row: PortRow): void {
+    this.runPower(row, (hub, port) => this.ctx.ws.send("usb.cycle", { hub, port }, CYCLE_TIMEOUT_MS).then(describeCycle));
+  }
+
+  /** Runs one power request at a time on a port; `request` answers the note to show, if any. */
+  private runPower(row: PortRow, request: (hub: string, port: number) => Promise<string | null>): void {
+    if (!row.switchable || row.parentHub === null || row.portNumber === null) return;
+    const key = portKey(row.parentHub, row.portNumber);
+    if (this.power.get(key).phase === "pending") return;
+    this.notes.delete(key);
     this.power.begin(key);
     this.reapplyOverlay();
 
-    this.ctx.ws.send("usb.power", { hub, port, on: nextOn }).then(
+    request(row.parentHub, row.portNumber)
+      .then(
+        (note) => {
+          this.power.resolve(key);
+          if (note) this.notes.set(key, { text: note, error: false });
+        },
+        (err: unknown) => this.power.fail(key, toErrorInfo(err)),
+      )
+      .finally(() => {
+        this.reapplyOverlay();
+        // After a failure too: a cycle that failed halfway has left the port off.
+        this.requestRefresh();
+      });
+  }
+
+  /** Names a port and marks it as the device under test (`usb.label`). */
+  private handleLabel(row: PortRow, label: string | null, dut: boolean): void {
+    if (row.parentHub === null || row.portNumber === null) return;
+    const key = portKey(row.parentHub, row.portNumber);
+    this.notes.delete(key);
+    this.ctx.ws.send("usb.label", { hub: row.parentHub, port: row.portNumber, label, dut }).then(
       () => {
-        this.power.resolve(key);
+        this.drafts.delete(row.key);
+        this.drawn.delete(row.key);
         this.requestRefresh();
       },
       (err: unknown) => {
-        this.power.fail(key, toErrorInfo(err));
+        const { code, msg } = toErrorInfo(err);
+        this.notes.set(key, { text: `${code}: ${msg}`, error: true });
+        this.drawn.delete(row.key);
         this.reapplyOverlay();
       },
     );
@@ -295,10 +305,18 @@ class UsbTreeModule extends AwicModule {
     for (const key of removedKeys) {
       this.rowElements.get(key)?.remove();
       this.rowElements.delete(key);
+      this.drawn.delete(key);
     }
 
     const usedBuses = new Set<number>();
     let lastBus: number | null = null;
+    // Moving an element, even onto its own place, takes the keyboard focus
+    // away from what is inside it: only move what is out of order.
+    let next: ChildNode | null = this.listEl.firstChild;
+    const place = (el: HTMLElement): void => {
+      if (el === next) next = el.nextSibling;
+      else this.listEl.insertBefore(el, next);
+    };
 
     for (const row of rows) {
       if (row.depth === 0 && row.bus !== lastBus) {
@@ -311,7 +329,7 @@ class UsbTreeModule extends AwicModule {
           this.busHeaders.set(row.bus, header);
         }
         header.textContent = `Bus ${String(row.bus).padStart(3, "0")}`;
-        this.listEl.appendChild(header);
+        place(header);
       }
 
       let li = this.rowElements.get(row.key);
@@ -320,7 +338,7 @@ class UsbTreeModule extends AwicModule {
         this.rowElements.set(row.key, li);
       }
       this.renderRow(li, row);
-      this.listEl.appendChild(li); // re-appending an existing node moves it into place in order
+      place(li);
     }
 
     for (const [bus, header] of this.busHeaders) {
@@ -332,64 +350,155 @@ class UsbTreeModule extends AwicModule {
   }
 
   private renderRow(li: HTMLLIElement, row: PortRow): void {
-    li.className = `flex flex-wrap items-center gap-2 border-b border-awic-border py-1.5 text-sm ${row.empty ? "italic text-awic-fg-muted" : ""}`;
+    // The depth-0 root row has no `UsbPort` behind it (the real root-hub
+    // port isn't modeled on the wire), so there is nothing to switch.
+    const key = row.hasToggle && row.parentHub !== null && row.portNumber !== null ? portKey(row.parentHub, row.portNumber) : null;
+    const note = key ? this.notes.get(key) : undefined;
+    const terminalSource = row.empty ? undefined : serialSourceForDevice(this.terminalSources, row.key);
+    const open = this.opened.has(row.key);
+
+    const drawn = JSON.stringify([row, key && this.power.get(key), key && this.protect.get(key), note, terminalSource, open]);
+    if (this.drawn.get(row.key) === drawn) return;
+    this.drawn.set(row.key, drawn);
+    const focused = li.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
+
+    li.className = "border-b border-awic-border py-2 text-sm";
     // Per-level indentation is inherently a dynamic, per-row numeric value —
     // set directly rather than via a shared CSS rule (SPEC §11: readable
     // tree indentation).
     li.style.paddingLeft = `${row.depth * 1.5}rem`;
     li.dataset.key = row.key;
-    li.replaceChildren();
 
-    if (row.depth > 0) {
-      li.appendChild(this.span("text-awic-fg-muted", "└─"));
+    const line = this.div("flex flex-wrap items-center gap-x-3 gap-y-1");
+    line.append(this.renderDisclosure(row, open), this.renderIdentity(row));
+    const actions = this.div("ml-auto flex items-center gap-2");
+    if (terminalSource) actions.append(this.renderTerminalButton(terminalSource));
+    const messages = this.div("flex flex-wrap items-center gap-2 pl-7");
+    if (key) {
+      const toggle = toggleViewModel(row, this.power.get(key));
+      // Where the hub cannot switch the port there is no control, only the reason below.
+      if (row.powerSwitchable) actions.append(this.renderCycleButton(row, toggle), this.renderSwitch(row, toggle));
+      if (toggle.reason) messages.append(this.span(REASON_CLASS, row.protected && row.powerSwitchable ? `Protected: ${toggle.reason}` : toggle.reason));
+      if (row.protected && row.powerSwitchable) messages.append(this.renderUnlockButton(row));
+      if (toggle.errorMessage) messages.append(this.span(ERROR_CLASS, toggle.errorMessage));
+      const lockError = lockViewModel(row, this.protect.get(key)).errorMessage;
+      if (lockError) messages.append(this.span(ERROR_CLASS, lockError));
+      if (note) messages.append(this.span(note.error ? ERROR_CLASS : REASON_CLASS, note.text));
+    } else if (!row.isHub) {
+      messages.append(this.span(REASON_CLASS, "plugged into the computer itself, which AWIC does not switch"));
     }
-    if (row.portNumber !== null) {
-      li.appendChild(this.span("min-w-[4.5rem] text-awic-fg-muted", `port ${row.portNumber}`));
+    messages.setAttribute("role", "status");
+    line.append(actions);
+    li.replaceChildren(line);
+    if (messages.childElementCount > 0) li.append(messages);
+    if (open) li.append(this.renderDetails(row));
+
+    if (focused) li.querySelector<HTMLElement>(`[data-focus="${focused}"]`)?.focus();
+  }
+
+  private renderDisclosure(row: PortRow, open: boolean): HTMLButtonElement {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.focus = "details";
+    button.className = "w-4 cursor-pointer text-awic-fg-muted hover:text-awic-fg";
+    button.textContent = open ? "▾" : "▸";
+    button.setAttribute("aria-expanded", String(open));
+    button.setAttribute("aria-label", `Details of ${this.positionOf(row)}`);
+    button.addEventListener("click", () => {
+      if (!this.opened.delete(row.key)) this.opened.add(row.key);
+      this.reapplyOverlay();
+    });
+    return button;
+  }
+
+  /** The row in words, for controls whose visible text does not say which port they act on. */
+  private positionOf(row: PortRow): string {
+    const name = row.label ?? deviceName(row);
+    return row.portNumber === null ? name : `port ${row.portNumber} of ${row.parentHub} (${name})`;
+  }
+
+  private renderIdentity(row: PortRow): HTMLElement {
+    const block = this.div("min-w-0 flex-1 basis-64");
+    const title = this.div("flex flex-wrap items-center gap-x-2 gap-y-1");
+    if (row.portNumber !== null) title.append(this.span("text-xs text-awic-fg-muted tabular-nums", `Port ${row.portNumber}`));
+    if (row.dut) title.append(this.span("rounded bg-awic-warn-bg px-1.5 text-xs font-semibold text-awic-warn", "DUT"));
+    // A port's given name comes before the device: it is meant to be read
+    // before the port is switched (live test F-08).
+    if (row.label) title.append(this.span("font-semibold", row.label));
+    const name = deviceName(row);
+    title.append(this.span(row.empty ? "italic text-awic-fg-muted" : row.label ? "" : "font-medium", name));
+    if (row.kind && row.kind !== name) {
+      const look = row.isInstrument ? "border-awic-accent text-awic-accent" : "border-awic-border text-awic-fg-muted";
+      title.append(this.span(`rounded-full border px-2 text-xs ${look}`, row.kind));
     }
-    li.appendChild(this.span("font-mono text-[0.92em]", row.empty ? describeLabel(row) + "(empty)" : describeIdentity(row)));
+    if (row.deviceState && row.deviceState !== "ready") title.append(this.span(REASON_CLASS, `[${row.deviceState}]`));
+    block.append(title);
+    const facts = deviceFacts(row);
+    if (facts.length > 0) block.append(this.div("text-xs text-awic-fg-muted", facts.join(" · ")));
+    return block;
+  }
 
-    const note = collisionNote(row.vid, row.pid);
-    if (note) li.appendChild(this.span(REASON_CLASS, `(${note})`));
-
-    if (row.deviceState && row.deviceState !== "ready") {
-      li.appendChild(this.span(REASON_CLASS, `[${row.deviceState}]`));
+  /** The opened part of a row: what else is known, and the port's settings. */
+  private renderDetails(row: PortRow): HTMLElement {
+    const panel = this.div("mt-2 ml-7 grid gap-3 rounded-md border border-awic-border bg-awic-bg-raised p-3 text-xs");
+    const list = document.createElement("dl");
+    list.className = "grid grid-cols-[auto_1fr] gap-x-4 gap-y-1";
+    const add = (name: string, lines: readonly string[]): void => {
+      const dt = document.createElement("dt");
+      dt.className = "text-awic-fg-muted";
+      dt.textContent = name;
+      const dd = document.createElement("dd");
+      dd.className = "font-mono break-words select-text";
+      dd.append(...lines.map((text) => this.div("", text)));
+      list.append(dt, dd);
+    };
+    for (const [name, value] of detailRows(row)) add(name, [value]);
+    const interfaces = row.details?.interfaces ?? [];
+    if (interfaces.length > 0) add("Interfaces", interfaces.map(describeInterface));
+    panel.append(list);
+    if (row.hasToggle && row.parentHub !== null && row.portNumber !== null) {
+      panel.append(this.renderLabelForm(row));
+      // Every power-switchable port gets a lock control, independent of
+      // whether it happens to be protected right now.
+      if (row.powerSwitchable) panel.append(this.renderLockControl(row, row.parentHub, row.portNumber));
     }
+    return panel;
+  }
 
-    const terminalSource = row.empty ? undefined : serialSourceForDevice(this.terminalSources, row.key);
-    if (terminalSource) {
-      li.appendChild(this.renderTerminalButton(terminalSource));
-    }
-
-    const powerLabel = describePowerLabel(row);
-    if (powerLabel) {
-      li.appendChild(this.span(`min-w-[4.5rem] text-xs ${row.power ? "text-awic-ok" : "text-awic-fg-muted"}`, powerLabel));
-    }
-
-    // The depth-0 root row has no `UsbPort` behind it (the real root-hub
-    // port isn't modeled on the wire) — nothing to switch, so no control at
-    // all, not even a disabled one.
-    if (!row.hasToggle || row.parentHub === null || row.portNumber === null) return;
-
-    const key = portKey(row.parentHub, row.portNumber);
-    const toggle = toggleViewModel(row, this.power.get(key));
-
-    li.appendChild(this.renderToggleButton(row, toggle));
-
-    // The protection reason is shown exactly once (task brief): here only
-    // when the control is disabled for a reason OTHER than protection (a
-    // hub lacking ppps), or when there is no lock control to show it
-    // instead. When the port IS protected AND gets a lock control below,
-    // that is the one place that names it, right next to the state that
-    // controls it.
-    const reasonShownByLock = row.protected && row.powerSwitchable;
-    if (toggle.reason && !reasonShownByLock) li.appendChild(this.span(REASON_CLASS, toggle.reason));
-    if (toggle.errorMessage) li.appendChild(this.span(ERROR_CLASS, toggle.errorMessage));
-
-    // Every power-switchable port gets a lock control (task brief §2),
-    // independent of whether it happens to be protected right now.
-    if (row.powerSwitchable) {
-      li.appendChild(this.renderLockControl(row, row.parentHub, row.portNumber));
-    }
+  private renderLabelForm(row: PortRow): HTMLElement {
+    const form = document.createElement("form");
+    form.className = "flex flex-wrap items-center gap-2";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.maxLength = 80;
+    input.dataset.focus = "label";
+    input.className = "w-56 rounded-md border border-awic-border bg-awic-bg px-2 py-1";
+    input.placeholder = "e.g. Sensor board";
+    input.value = this.drafts.get(row.key) ?? row.label ?? "";
+    input.addEventListener("input", () => this.drafts.set(row.key, input.value));
+    const name = document.createElement("label");
+    name.className = "flex items-center gap-2 text-awic-fg-muted";
+    name.append("Port name", input);
+    const dut = document.createElement("input");
+    dut.type = "checkbox";
+    dut.dataset.focus = "dut";
+    dut.checked = row.dut;
+    const mark = document.createElement("label");
+    mark.className = "flex items-center gap-1.5";
+    mark.append(dut, "Device under test");
+    const save = (): void => this.handleLabel(row, input.value.trim() || null, dut.checked);
+    dut.addEventListener("change", save);
+    const button = document.createElement("button");
+    button.type = "submit";
+    button.dataset.focus = "save";
+    button.className = BUTTON_CLASS;
+    button.textContent = "Save name";
+    form.append(name, button, mark);
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      save();
+    });
+    return form;
   }
 
   /** SPEC §11.2.1: a terminal icon on a port whose device has a serial
@@ -398,8 +507,8 @@ class UsbTreeModule extends AwicModule {
   private renderTerminalButton(source: TerminalSourceInfo): HTMLButtonElement {
     const button = document.createElement("button");
     button.type = "button";
-    button.className =
-      "rounded-md border border-awic-border bg-awic-bg-raised px-1.5 py-0.5 text-xs hover:bg-awic-bg disabled:cursor-not-allowed disabled:opacity-55";
+    button.dataset.focus = "terminal";
+    button.className = BUTTON_CLASS;
     button.textContent = ">_";
     button.title = source.available ? `Open terminal: ${source.label}` : (source.unavailable_reason ?? "unavailable");
     button.disabled = !source.available;
@@ -413,13 +522,14 @@ class UsbTreeModule extends AwicModule {
   private renderLockControl(row: PortRow, hub: string, port: number): HTMLElement {
     const view = lockViewModel(row, this.protect.get(portKey(hub, port)));
     const wrapper = document.createElement("span");
-    wrapper.className = "inline-flex items-center gap-2";
+    wrapper.className = "inline-flex flex-wrap items-center gap-2";
+    wrapper.append(this.span("text-awic-fg-muted", "Power switching"));
 
     const segmented = document.createElement("span");
     segmented.className = "inline-flex divide-x divide-awic-border overflow-hidden rounded-full border border-awic-border";
 
     const options: Array<{ choice: LockChoice; label: string }> = [
-      { choice: "automatic", label: "Auto" },
+      { choice: "automatic", label: "Automatic" },
       { choice: "locked", label: "Locked" },
       { choice: "unlocked", label: "Unlocked" },
     ];
@@ -429,37 +539,71 @@ class UsbTreeModule extends AwicModule {
       const active = choice === view.choice;
       button.className = `${LOCK_BTN_BASE} ${active ? LOCK_BTN_ACTIVE : LOCK_BTN_INACTIVE}`;
       button.textContent = label;
+      button.dataset.focus = `lock-${choice}`;
+      button.setAttribute("aria-pressed", String(active));
       button.disabled = view.pending || active;
       button.addEventListener("click", () => this.handleLock(row, hub, port, choice));
       segmented.appendChild(button);
     }
     wrapper.appendChild(segmented);
 
-    this.appendLockReason(wrapper, view);
-    if (view.errorMessage) wrapper.appendChild(this.span(ERROR_CLASS, view.errorMessage));
-
     return wrapper;
   }
 
-  /** The single place a protection reason is shown for a protected, power-switchable port (task brief §2). */
-  private appendLockReason(wrapper: HTMLElement, view: LockViewModel): void {
-    if (view.protected && view.protectionReason) {
-      wrapper.appendChild(this.span(REASON_CLASS, view.protectionReason));
-    }
-  }
-
-  private renderToggleButton(row: PortRow, toggle: ToggleViewModel): HTMLButtonElement {
+  /** On a protected row, the way out: back to a free port, asking first where the rule protects it. */
+  private renderUnlockButton(row: PortRow): HTMLButtonElement {
     const button = document.createElement("button");
     button.type = "button";
-    const { text, className } = toggleButtonState(toggle);
-    button.className = className;
-    button.disabled = !toggle.enabled || toggle.pending;
-    if (!toggle.enabled && toggle.reason) button.title = toggle.reason;
-    button.textContent = text;
-    if (toggle.enabled) {
-      button.addEventListener("click", () => this.handleToggle(row));
-    }
+    button.dataset.focus = "unlock";
+    button.className = BUTTON_CLASS;
+    button.textContent = row.derivedProtection === null ? "Unlock" : "Unlock…";
+    button.disabled = this.protect.get(portKey(row.parentHub!, row.portNumber!)).phase === "pending";
+    // A port only the user locked goes back to the rule, so a keyboard
+    // plugged into it later is protected again.
+    const choice: LockChoice = row.derivedProtection === null ? "automatic" : "unlocked";
+    button.addEventListener("click", () => this.handleLock(row, row.parentHub!, row.portNumber!, choice));
     return button;
+  }
+
+  private renderCycleButton(row: PortRow, toggle: ToggleViewModel): HTMLButtonElement {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.focus = "cycle";
+    button.className = `${BUTTON_CLASS} aria-disabled:cursor-wait aria-disabled:opacity-55`;
+    button.textContent = "Power-cycle";
+    button.title = "Switch this port off for one second, then on again";
+    button.setAttribute("aria-label", `Power-cycle ${this.positionOf(row)}`);
+    button.disabled = !toggle.enabled || toggle.on === false;
+    // Not `disabled` while waiting: that would drop the keyboard focus.
+    if (toggle.pending) button.setAttribute("aria-disabled", "true");
+    button.addEventListener("click", () => this.handleCycle(row));
+    return button;
+  }
+
+  private renderSwitch(row: PortRow, toggle: ToggleViewModel): HTMLButtonElement {
+    const look = switchLook(toggle);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.focus = "power";
+    button.className = `${SWITCH_BASE} ${toggle.pending ? "cursor-wait" : toggle.enabled ? "cursor-pointer" : "cursor-not-allowed opacity-55"}`;
+    button.setAttribute("role", "switch");
+    button.setAttribute("aria-checked", String(toggle.on === true));
+    button.setAttribute("aria-label", `Power of ${this.positionOf(row)}${toggle.on === null ? ", state unknown" : ""}`);
+    button.disabled = !toggle.enabled;
+    if (toggle.pending) button.setAttribute("aria-disabled", "true");
+    if (toggle.reason) button.title = toggle.reason;
+    const track = this.span(`${TRACK_BASE} ${look.track}`, "");
+    track.append(this.span(`h-3.5 w-3.5 rounded-full ${look.knob}`, ""));
+    button.append(track, look.text);
+    button.addEventListener("click", () => this.handleToggle(row));
+    return button;
+  }
+
+  private div(className: string, text?: string): HTMLDivElement {
+    const el = document.createElement("div");
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
   }
 
   private span(className: string, text: string): HTMLSpanElement {

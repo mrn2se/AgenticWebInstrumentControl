@@ -66,13 +66,17 @@ measurement (these are hobby instruments, and results say how far to trust them)
 ## USB tree and port power (M1)
 
 - The full hub topology as a tree, live on hot-plug (netlink, with a 1 Hz polling fallback).
+- What each device is: its type in words, maker, serial number, speed, declared maximum current, and
+  interfaces with their kernel drivers.
+- A power switch and a one-click power cycle on every switchable port. A port that is off says which
+  device was last seen on it.
 - Per-port power on hubs with per-port power switching, through the kernel's sysfs `disable`
   attribute; no `uhubctl` binary.
 - Ports are **discovered**, not configured. Protection against cutting a hub, a keyboard, a disk
   or Bluetooth is derived from what is attached; the user's lock/unlock choices persist across
   restarts (`state/usb-ports.json`).
 - One-call power cycle that reports what enumerated back, and labels on ports, including marking
-  the device under test (F-08).
+  the device under test (F-08). Both work from the web UI and over MCP.
 - Every mutation from every transport is logged with its origin and shown in the web UI.
 
 ## Captures and measurements (M3, M4)

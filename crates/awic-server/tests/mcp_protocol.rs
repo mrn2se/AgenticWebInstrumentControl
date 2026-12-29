@@ -48,6 +48,7 @@ impl UsbController for FixedUsb {
                 is_hub: true,
                 ppps: Some(true),
                 is_instrument: false,
+                details: None,
                 ports: vec![
                     UsbPort {
                         number: 4,
@@ -62,6 +63,7 @@ impl UsbController for FixedUsb {
                         switchable: false,
                         non_switchable_reason: Some("a hub is attached".into()),
                         device: None,
+                        last_device: None,
                     },
                     UsbPort {
                         number: 1,
@@ -76,6 +78,7 @@ impl UsbController for FixedUsb {
                         switchable: true,
                         non_switchable_reason: None,
                         device: None,
+                        last_device: None,
                     },
                 ],
             }],
