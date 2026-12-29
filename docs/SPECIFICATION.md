@@ -1183,7 +1183,10 @@ used to be dropped and the decode run on the default — `baudrate` for `baud` d
 B-106), `capture.decode` (optionally over `[t0_s, t1_s)` of the capture,
 seconds from its start as in `read_capture` — B-101: the window used to be accepted and ignored)
 and `rec.decode` (a recording range, streamed in 1 M-sample windows). Either window is seeded with
-the lines' levels at its start, so one opened mid-frame waits for the next frame start. Results are bounded like every agent-facing output (§8.3): 500 annotations by
+the lines' levels at its start, so one opened mid-frame waits for the next frame start. UART has
+no frame start to recognise but an idle line, and a busy line may never idle: characters before the
+first idle character time are decoded, preceded by one `incomplete` frame-level annotation (a note
+on the first burst in `transactions`, not counted as an error) saying they may be wrong. Results are bounded like every agent-facing output (§8.3): 500 annotations by
 default, 5000 at most, with the number omitted. MCP: `decode`, `list_decoders`; SCPI: `DEC:LIST?`,
 `DEC:CAPT?` (e.g. `DEC:CAPT? "CAN",(@1)`, channels bound in the decoder's role order; SCPI passes
 no options, so every decoder runs with its defaults — CAN at 500 kbit/s, `dominant_low` — and no

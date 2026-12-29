@@ -180,7 +180,12 @@ fn a_noisy_analog_uart_decodes_and_reports_its_threshold() {
     .unwrap();
     assert_eq!(out.transactions.len(), 1, "{out:?}");
     assert_eq!(out.transactions[0].text.as_deref(), Some("AWIC"));
-    assert_eq!(out.transactions[0].notes, Vec::<String>::new());
+    // Five bits of idle come before the first character; a character can
+    // hold the line high that long, so its start is not certain.
+    let notes = &out.transactions[0].notes;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("may start mid-frame"), "{notes:?}");
+    assert_eq!(out.summary.as_ref().map(|s| s.errors), Some(0));
     let note = out.note.expect("analog decodes say what they thresholded");
     assert!(note.starts_with("analog: CH1 threshold 1.6"), "{note}");
     assert!(note.contains("hysteresis 0.5"), "{note}");

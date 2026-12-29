@@ -285,7 +285,9 @@ pub fn tool_defs() -> Vec<ToolDef> {
                 channel roles and options) over `[t0_s, t1_s)` of either a finished `capture` (default: \
                 all of it; seconds from its start, as in `read_capture`) or a `rec` (default: its \
                 whole retained span) — give exactly one of `capture`/`rec`. A window opened \
-                mid-frame waits for the next frame start. \
+                mid-frame waits for the next frame start, except for UART, where only an idle line \
+                marks one: its characters before the first idle gap are returned with a note that \
+                they may be wrong. \
                 `channels` maps each decoder role to a hardware channel number, e.g. UART needs \
                 [{\"role\":\"rx\",\"channel\":0}]; I2C needs `scl`+`sda`; SPI needs `clk` plus any \
                 of `mosi`/`miso`/`cs`; CAN needs one line, `can`; 1-Wire one line, `owr`. `options` overrides a decoder's defaults from `list_decoders` \
