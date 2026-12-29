@@ -134,13 +134,28 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
   check(singleStartDisabled, 'B-66 Single does not offer a Start the server would refuse');
   check(!singleStopDisabled, 'B-66 Single offers Stop while a recording holds the device');
 
+  // Stop keeps the recording on screen to look through; the next Start is what
+  // removes it, so repeated Live runs never leave more than the last one.
   await graph().locator('#stop').click();
   await page.waitForTimeout(2500);
-  const after68 = await recIds();
-  const added = after68.filter((r) => !before68.includes(r));
+  const afterStop = await recIds();
+  const kept = afterStop.filter((r) => !before68.includes(r));
   check(
-    added.length === 0,
-    `B-68 the Live run left nothing behind (before ${JSON.stringify(before68)}, after ${JSON.stringify(after68)})`,
+    kept.length === 1,
+    `B-68 Stop keeps the Live recording (before ${JSON.stringify(before68)}, after ${JSON.stringify(afterStop)})`,
+  );
+
+  await graph().locator('#mode-live').click();
+  await page.waitForTimeout(500);
+  await graph().locator('#start').click();
+  await page.waitForTimeout(3000);
+  await graph().locator('#stop').click();
+  await page.waitForTimeout(2500);
+  const afterSecond = await recIds();
+  const left = afterSecond.filter((r) => !before68.includes(r));
+  check(
+    left.length === 1 && !kept.includes(left[0]),
+    `B-68 the next Live run replaces it (after the first ${JSON.stringify(afterStop)}, after the second ${JSON.stringify(afterSecond)})`,
   );
 
   check(errors.length === 0, `no page errors (${JSON.stringify(errors.slice(0, 3))})`);

@@ -223,7 +223,7 @@ async fn rate_beyond_usb2_bandwidth_is_refused_at_configure() {
         .expect_err("48 MHz must be refused");
     eprintln!("refused as expected: {err}");
     assert!(
-        err.to_string().contains("USB 2.0"),
+        err.to_string().contains("sustains on a shared USB path"),
         "the refusal must say why: {err}"
     );
 }

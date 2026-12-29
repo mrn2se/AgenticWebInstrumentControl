@@ -53,7 +53,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
                 downstream ports (1-based numbers) with power state (on/off/unknown), whether that \
                 port supports power switching at all (`power_switchable`), and whether it is \
                 currently protected against `set_usb_power` (`protected`, with `protection` \
-                explaining why — e.g. \"a hub is attached\" or \"HID device\"). Use this to find \
+                explaining why — e.g. \"a keyboard or mouse is attached\"). Use this to find \
                 the `hub`/`port` arguments `set_usb_power` and `set_usb_port_protected` need. Takes \
                 no arguments. A device's `details` give its type in words (`kind`, e.g. \"Serial \
                 port\"), maker, serial number, declared maximum current, and interfaces with their \
