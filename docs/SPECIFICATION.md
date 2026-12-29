@@ -902,8 +902,16 @@ The graph runs in one of two modes, chosen in the toolbar:
 
 | Mode | Source | Behaviour |
 |---|---|---|
-| **Single** | `acq.*`, capture store | a finite, triggered capture; as before |
+| **Single** | `acq.*`, capture store | a finite capture of a chosen time, triggered or not |
 | **Live** | `rec.*`, recorder (§2.8) | a follow view of the running recording at up to 30 fps |
+
+Each mode keeps its own data: switching modes, or leaving the tab, and coming back shows the last
+capture or recording again, and a *Stop* pressed in Single over a running recording leaves the
+capture on screen alone. Single's **capture time** is 200 ms on a logic analyzer and 2 ms on a
+scope unless changed; the sample count that makes at the chosen rate is shown beside it. *Start* in
+Single over a Live recording **this tab started** stops that recording (it stays, to go back to) and
+then captures. One started by an agent or another tab is never ended that way: the status says the
+device is in use, and only *Stop* ends it.
 
 In Live mode, zooming or panning **pauses following** without pausing the recording: the view
 switches to a fixed range served from history (`rec.view.update`), and a *Follow* button resumes

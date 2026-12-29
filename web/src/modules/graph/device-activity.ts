@@ -1,4 +1,5 @@
 import type { RecordingSummary } from "../../proto/types";
+import { formatSiDuration } from "../../format";
 import { canStart, canStop, type AcquisitionUiState } from "./acquisition";
 
 /**
@@ -47,6 +48,13 @@ export interface ActivityInput {
    * stays enabled for it in Live mode (B-31). Omitted means watching.
    */
   readonly watching?: boolean;
+  /**
+   * Whether this tab started `recording`. Single's Start may end that one and
+   * capture; one of another tab or an agent is not this user's to cut off.
+   */
+  readonly own?: boolean;
+  /** How long the capture on screen was configured to last, seconds. */
+  readonly captureSeconds?: number;
 }
 
 export function deviceActivity(input: ActivityInput): DeviceActivity {
@@ -69,16 +77,22 @@ export function deviceActivity(input: ActivityInput): DeviceActivity {
 
   const recording = input.recording;
   if (recording?.state === "recording") {
-    const attachable = input.mode === "live" && input.watching === false;
+    if (input.mode === "single") {
+      return input.own
+        ? { kind: "recording", label: "recording", detail: "Start ends it and captures", canStart: true, canStop: true }
+        : {
+            kind: "recording",
+            label: "in use",
+            detail: `recording ${recording.rec} of another tab or agent`,
+            canStart: false,
+            canStop: true,
+          };
+    }
+    const attachable = input.watching === false;
     return {
       kind: "recording",
       label: "recording",
-      detail:
-        input.mode === "single"
-          ? `recording ${recording.rec} holds this device — stop it, or switch to Live to watch it`
-          : attachable
-            ? `recording ${recording.rec} holds this device — Start watches it, Stop ends it`
-            : null,
+      detail: attachable ? `recording ${recording.rec} holds this device — Start watches it, Stop ends it` : null,
       canStart: attachable,
       canStop: true,
     };
@@ -140,6 +154,16 @@ export function deviceActivity(input: ActivityInput): DeviceActivity {
       canStop: true,
     };
   }
+  if (acq.state === "stopped" && acq.message === "complete") {
+    const seconds = input.captureSeconds ?? 0;
+    return {
+      kind: "stopped",
+      label: seconds > 0 ? `Capture complete, ${formatSpan(seconds)}` : "Capture complete",
+      detail: null,
+      canStart: true,
+      canStop: false,
+    };
+  }
   return {
     kind: acq.state,
     label: acq.state,
@@ -147,6 +171,12 @@ export function deviceActivity(input: ActivityInput): DeviceActivity {
     canStart: canStart(acq),
     canStop: canStop(acq),
   };
+}
+
+/** `200 ms`, `64 µs`: a duration with no more digits than it needs. */
+function formatSpan(seconds: number): string {
+  const [value, unit] = formatSiDuration(seconds).split(" ");
+  return `${Number(value)} ${unit}`;
 }
 
 /** The status line, as the toolbar shows it: `state` or `state — detail`. */

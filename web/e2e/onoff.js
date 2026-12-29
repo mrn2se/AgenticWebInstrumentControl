@@ -107,7 +107,7 @@ async function mcp(name, args) {
   const rates = await graph().locator('#rate option').evaluateAll((os) => os.map((o) => o.value));
   const slow = rates.reduce((a, b) => (Number(b) < Number(a) ? b : a));
   await graph().locator('#rate').selectOption(slow);
-  await graph().locator('#samples').fill('1000000');
+  await graph().locator('#capture-ms').fill(String((1_000_000 / Number(slow)) * 1000)); // a million samples
   await graph().locator('#popover-acq-btn').click();
   await sleep(200);
   await graph().locator('#start').click();

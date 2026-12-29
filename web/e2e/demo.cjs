@@ -83,8 +83,8 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
   await page.waitForTimeout(200);
   await graph.locator('#popover-acq-btn').click();
   await graph.locator('#rate').selectOption('8000000');
-  await graph.locator('#samples').fill('160000');
-  await graph.locator('#samples').dispatchEvent('change');
+  await graph.locator('#capture-ms').fill('20');
+  await graph.locator('#capture-ms').dispatchEvent('change');
   await graph.locator('#popover-acq-btn').click();
   await graph.locator('#start').click();
   await page.waitForTimeout(1200);
@@ -121,7 +121,7 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
   await graph.locator('#mode-single').click();
   await page.waitForTimeout(150);
   const backStatus = await graph.locator('#acq-status').textContent();
-  check(/stopped/.test(backStatus), `back from Live, the status still says the capture ended (${backStatus})`);
+  check(/Capture complete/.test(backStatus), `back from Live, the status still says the capture ended (${backStatus})`);
 
   // Live.
   await graph.locator('#mode-live').click();

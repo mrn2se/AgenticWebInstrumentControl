@@ -26,7 +26,7 @@ import type { TriggerMarker } from "../../render/types";
 import { readThemeColors } from "../../render/plotly-theme";
 import { type ChannelControl, type DeviceControlSchema, buildControlSchema, controlsFingerprint, isAnalogControl, isDigitalControl } from "./capabilities";
 import { chooseSelection } from "./device-selection";
-import { buildAcqConfig, triggerSampleIndex, type TriggerFormState } from "./acq-config";
+import { buildAcqConfig, defaultCaptureMs, samplesForCapture, triggerSampleIndex, type TriggerFormState } from "./acq-config";
 import {
   type AcquisitionUiState,
   applyAcqStateEvent,
@@ -185,8 +185,9 @@ class GraphModule extends AwicModule {
 
   private channelsEl!: HTMLElement;
   private rateSelectEl!: HTMLSelectElement;
-  private samplesRowEl!: HTMLElement;
-  private samplesInputEl!: HTMLInputElement;
+  private captureRowEl!: HTMLElement;
+  private captureMsEl!: HTMLInputElement;
+  private captureSamplesEl!: HTMLElement;
   private liveWindowRowEl!: HTMLElement;
   private liveWindowInputEl!: HTMLInputElement;
   private triggerEnabledEl!: HTMLInputElement;
@@ -434,8 +435,9 @@ class GraphModule extends AwicModule {
             <div class="${POPOVER_ROW}">
               <label class="${LABEL}">Sample rate <select id="rate" class="${SELECT}"></select></label>
             </div>
-            <div id="samples-row" class="${POPOVER_ROW}">
-              <label class="${LABEL}">Samples <input id="samples" type="number" min="1" step="1" value="1024" class="${NUMBER_INPUT}" /></label>
+            <div id="capture-row" class="${POPOVER_ROW}">
+              <label class="${LABEL}">Capture time (ms) <input id="capture-ms" type="number" min="0.001" step="any" class="${NUMBER_INPUT}" /></label>
+              <span id="capture-samples" class="${HINT}"></span>
             </div>
             <div id="live-window-row" hidden class="${POPOVER_ROW}">
               <label class="${LABEL}">Follow window (s) <input id="live-window" type="number" min="0.001" step="any" value="${DEFAULT_FOLLOW_WINDOW_S}" class="${NUMBER_INPUT}" /></label>
@@ -593,8 +595,9 @@ class GraphModule extends AwicModule {
 
     this.channelsEl = this.requireEl("#channels");
     this.rateSelectEl = this.requireEl("#rate");
-    this.samplesRowEl = this.requireEl("#samples-row");
-    this.samplesInputEl = this.requireEl("#samples");
+    this.captureRowEl = this.requireEl("#capture-row");
+    this.captureMsEl = this.requireEl("#capture-ms");
+    this.captureSamplesEl = this.requireEl("#capture-samples");
     this.liveWindowRowEl = this.requireEl("#live-window-row");
     this.liveWindowInputEl = this.requireEl("#live-window");
     this.triggerEnabledEl = this.requireEl("#trigger-enabled");
@@ -766,6 +769,7 @@ class GraphModule extends AwicModule {
     this.plotResizeObserver.observe(this.plotEl);
     if (this.liveRecId !== null) this.startLiveListPolling();
     this.mountRenderer();
+    this.restorePlot();
     // `decode.list` is static (no server state to go stale), but the very
     // first `activate()` can race a socket that is still `CONNECTING` — a
     // `send()` right then throws synchronously and this fetch would
@@ -888,11 +892,14 @@ class GraphModule extends AwicModule {
     );
     this.renderChannelControls();
     this.renderRateOptions();
+    this.captureMsEl.value = String(this.defaultCaptureMs());
     this.renderTriggerChannelOptions();
     this.mountRenderer();
     this.resetDecodeResults();
     this.renderDecodeRoles();
     this.refreshImageControls();
+    // Another device may be free, or held by a recording, right now.
+    this.renderAcqStatus();
   }
 
   private renderChannelControls(): void {
@@ -1017,7 +1024,11 @@ class GraphModule extends AwicModule {
   }
 
   private currentSamples(): number {
-    return Number(this.samplesInputEl.value) || 1024;
+    return samplesForCapture(Number(this.captureMsEl.value), this.currentRateHz(), this.defaultCaptureMs());
+  }
+
+  private defaultCaptureMs(): number {
+    return defaultCaptureMs(this.schema.channels.some(isAnalogControl));
   }
 
   private currentFollowWindowSeconds(): number {
@@ -1039,7 +1050,7 @@ class GraphModule extends AwicModule {
     this.triggerPopoverBtn.disabled = mode === "live";
     this.triggerPopoverBtn.title = mode === "live" ? "Trigger applies to Single captures" : "";
     if (mode === "live") this.triggerPopover?.close();
-    this.samplesRowEl.hidden = mode === "live";
+    this.captureRowEl.hidden = mode === "live";
     this.liveWindowRowEl.hidden = mode !== "live";
     this.snapshotSectionEl.hidden = mode !== "live";
     // "not recording" means nothing in Single mode.
@@ -1057,7 +1068,26 @@ class GraphModule extends AwicModule {
     this.mountRenderer();
     this.resetDecodeResults();
     this.renderDecodeRoles();
-    if (mode === "single") this.showStreamTraces();
+    this.restorePlot();
+  }
+
+  /**
+   * Puts a freshly mounted plot's own data back: the capture in Single, the
+   * recording in Live. A mount starts empty, and a stopped recording sends
+   * nothing by itself, so it used to look lost after a visit to Single.
+   */
+  private restorePlot(): void {
+    if (this.mode === "single") {
+      this.showStreamTraces();
+      return;
+    }
+    if (this.liveViewId === null) return;
+    const { following, t0, t1 } = this.liveViewState;
+    if (!following && t0 !== null && t1 !== null) {
+      this.renderer?.setViewport(t0, t1);
+      this.showViewRange(t0, t1);
+    }
+    this.flushViewUpdate();
   }
 
   /** Back in Single: the capture this tab has been collecting, in place of what Live left on the plot. */
@@ -1128,6 +1158,7 @@ class GraphModule extends AwicModule {
   }
 
   private updateTriggerHint(): void {
+    this.captureSamplesEl.textContent = `${this.currentSamples().toLocaleString("en-US")} samples per channel`;
     if (this.mode === "single") {
       const samples = this.currentSamples();
       this.triggerHintEl.textContent = `Trigger lands at the capture midpoint (sample ${triggerSampleIndex(samples)} of ${samples}).`;
@@ -1276,6 +1307,13 @@ class GraphModule extends AwicModule {
       rangesV: analog ? enabled.map((c) => c.rangeV) : undefined,
     });
     try {
+      // This tab's own Live recording makes way for the capture; it stays
+      // stopped, to go back to. A failure here keeps the capture from starting.
+      const recording = this.liveRecordingOnDevice();
+      if (recording?.state === "recording" && this.isOwnRecording(recording)) {
+        await this.ctx.ws.send("rec.stop", { rec: recording.rec });
+        await this.freezeStoppedLiveView();
+      }
       const configured = await this.ctx.ws.send("acq.configure", { device, cfg });
       this.effective = { cfg: configured.cfg, calibration: configured.calibration };
       // Stream ids restart at 1 with the server, so a capture after a restart
@@ -1480,11 +1518,19 @@ class GraphModule extends AwicModule {
   private liveRecordingOnDevice(): RecordingSummary | null {
     const device = this.selectedDeviceId;
     if (device === null) return null;
-    const watched = this.liveRecordings.find((r) => r.rec === this.liveRecId);
+    // Single is about the selected device only: a recording still running on
+    // another one neither holds it nor is Single's Start's to end.
+    const watched = this.liveRecordings.find(
+      (r) => r.rec === this.liveRecId && (this.mode === "live" || r.device === device),
+    );
     if (watched?.state === "recording") return watched;
     // A stopped recording kept on screen is history: a running one on the
     // device (an agent's) still holds it, and is the one Stop and Start mean.
     return this.liveRecordings.find((r) => r.device === device && r.state === "recording") ?? watched ?? null;
+  }
+
+  private isOwnRecording(recording: RecordingSummary): boolean {
+    return this.liveRecStartedHere && recording.rec === this.liveRecId;
   }
 
   private currentActivity(): DeviceActivity {
@@ -1495,6 +1541,8 @@ class GraphModule extends AwicModule {
       phase: this.phase,
       recording,
       watching: recording !== null && recording.rec === this.liveRecId,
+      own: recording !== null && this.isOwnRecording(recording),
+      captureSeconds: this.effective ? this.streamTimebaseSeconds() : 0,
     });
   }
 
@@ -1736,6 +1784,8 @@ class GraphModule extends AwicModule {
     if (range === null) return;
     this.viewportDebouncer.cancel();
     this.setLiveViewState(pauseAtViewport(range.t0, range.t1));
+    // Stopped from Single: the plot shows the capture, not this recording.
+    if (this.mode !== "live") return;
     this.renderer?.setViewport(range.t0, range.t1);
     this.showViewRange(range.t0, range.t1);
     this.flushViewUpdate();
@@ -2707,9 +2757,10 @@ class GraphModule extends AwicModule {
     this.rendererSelectEl.addEventListener("change", () => {
       this.rendererId = this.rendererSelectEl.value as RendererId;
       this.mountRenderer();
+      this.restorePlot();
     });
     this.rateSelectEl.addEventListener("change", () => this.applyLayout());
-    this.samplesInputEl.addEventListener("change", () => this.applyLayout());
+    this.captureMsEl.addEventListener("change", () => this.applyLayout());
     this.triggerEnabledEl.addEventListener("change", () => {
       this.triggerForm = { ...this.triggerForm, enabled: this.triggerEnabledEl.checked };
     });
