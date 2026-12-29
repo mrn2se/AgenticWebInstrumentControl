@@ -91,3 +91,75 @@ body {
     clip-path: inset(0 0 0 0);
   }
 }
+
+/*
+ * Over the plot (`modules/graph/coverage-overlay.ts`): stripes that move where
+ * data is still loading, and still ones where nothing was recorded. Loading
+ * marks fade in after a moment, so a quick answer never flickers.
+ */
+.awic-loading-region,
+.awic-empty-region {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--stripe) var(--stripe-strength), transparent) 0 8px,
+    transparent 8px 16px
+  );
+}
+
+.awic-empty-region {
+  --stripe: var(--color-awic-fg-muted);
+  --stripe-strength: 8%;
+}
+
+.awic-loading-region {
+  --stripe: var(--color-awic-accent);
+  --stripe-strength: 14%;
+  animation: awic-appear 150ms ease-out 120ms both;
+}
+
+.awic-loading-bar {
+  background: color-mix(in srgb, var(--color-awic-accent) 25%, transparent);
+  animation: awic-appear 150ms ease-out 120ms both;
+}
+
+.awic-loading-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0 60% 0 0;
+  background: var(--color-awic-accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .awic-loading-region {
+    /* One stripe period along x: 16px / sin 45deg. */
+    background-size: 22.627px 22.627px;
+    animation:
+      awic-appear 150ms ease-out 120ms both,
+      awic-stripes 700ms linear infinite;
+  }
+
+  .awic-loading-bar::after {
+    animation: awic-slide 1100ms ease-in-out infinite;
+  }
+}
+
+@keyframes awic-appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes awic-stripes {
+  to {
+    background-position: 22.627px 0;
+  }
+}
+
+@keyframes awic-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}

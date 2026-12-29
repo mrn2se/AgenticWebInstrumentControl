@@ -202,6 +202,8 @@ test points, for trying AWIC, and for demos, with no hardware (crate `awic-sim`)
   GitHub, and GitHub Discussions as the place for questions, ideas and problems.
 - Graph: capability-driven controls, Single and Live modes, cursors, measurements, decode panel,
   search box, Analyze menu. WebGL2 renderer by default, Plotly selectable.
+- The plot marks data still loading, how much more there is on either side, where the data ends, and
+  time that was never recorded.
 - Single captures a chosen time (200 ms on an analyzer, 2 ms on a scope by default); its Start takes
   over from this tab's own Live recording. Each mode shows its last data again on return.
 - Graph plot: wheel/pinch zoom, sideways swipe or Shift+wheel pan, drag, double-click fit; zoom and

@@ -26,6 +26,9 @@ function axisSuffix(panelIndex: number): string {
   return panelIndex === 0 ? "" : String(panelIndex + 1);
 }
 
+/** The space Plotly keeps around the traces, px; the graph module lines its overlay up with it. */
+export const PLOTLY_MARGIN = { l: 56, r: 16, t: 16, b: 32 };
+
 /** The trace-level `xaxis`/`yaxis` reference for a panel, e.g. `"x"`, `"y3"`. */
 export function xAxisRef(panelIndex: number): string {
   return `x${axisSuffix(panelIndex)}`;
@@ -273,7 +276,7 @@ export function buildPlotlyLayout(
     // Size comes from the container (a definite CSS height), never from here:
     // a layout height would fight the container and reintroduce feedback.
     autosize: true,
-    margin: { l: 56, r: 16, t: 16, b: 32 },
+    margin: PLOTLY_MARGIN,
   };
 
   if (theme) {

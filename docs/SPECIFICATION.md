@@ -925,6 +925,14 @@ back they can scroll. *Snapshot* turns the visible range into a capture (§2.8.5
 *Stop* ends the recording but keeps it on screen: the view freezes at the range shown at that
 moment, and zoom, pan, *Snapshot*, decode and search keep working over its whole history. The
 next *Start* closes it, and deletes it when this tab started it and no snapshot was taken from it.
+**What the plot does not show is marked** (`view-coverage.ts`, `coverage-overlay.ts`), in both modes.
+While a changed Live view waits for its data, or a capture is arriving, a bar moves along the top of
+the plot, and moving stripes cover the stretches whose data is not loaded yet; a zoom in keeps the
+coarser traces up meanwhile. Time that was never recorded has still, grey stripes. A label at each
+side says how much more there is (`‹ 1.2 s more`), or that the data ends there: *start*, *end*, *now*
+on a running recording, *older data dropped* once the memory budget has cost its beginning. Zoomed in
+on a part of a Single capture that arrived as summaries (§3.2), a note says that there is no more
+detail to see. With `prefers-reduced-motion` the marks stand still.
 A pattern search box (§2.9; Enter searches) lists matches as clickable timestamps that jump the view,
 keeping its zoom up to the width of the follow window. The follow window (0.2 s unless changed)
 applies to a running view at once, and *View start*/*View end* always show the range on screen.

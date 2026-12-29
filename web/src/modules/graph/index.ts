@@ -1,3 +1,6 @@
+import { PLOTLY_MARGIN } from "../../render/plotly-mapping";
+import { CoverageOverlay } from "./coverage-overlay";
+import { coverage, detailExhausted, type CoarseSpan } from "./view-coverage";
 import { AwicModule } from "../../shell/module";
 import { registerModule } from "../../shell/registry";
 import { Popover } from "../../shell/popover";
@@ -22,7 +25,7 @@ import {
   type RendererId,
   type WaveformRenderer,
 } from "../../render/index";
-import type { TriggerMarker } from "../../render/types";
+import type { TimeRange, TriggerMarker } from "../../render/types";
 import { readThemeColors } from "../../render/plotly-theme";
 import { type ChannelControl, type DeviceControlSchema, buildControlSchema, controlsFingerprint, isAnalogControl, isDigitalControl } from "./capabilities";
 import { chooseSelection } from "./device-selection";
@@ -43,7 +46,7 @@ import {
 } from "./device-activity";
 import { collisionNote, deviceDisplayLabel } from "./device-label";
 import { buildLayout, controlFromRecChannel, type AnalogChannelSettings } from "./panel-layout";
-import { FrameSpanPlacer, frameToTraces, type PlacedFrame, streamRedrawDelayMs, TraceAccumulator, type TraceContext } from "./traces";
+import { coarseSpan, FrameSpanPlacer, frameToTraces, type PlacedFrame, streamRedrawDelayMs, TraceAccumulator, type TraceContext } from "./traces";
 import { identityCalibration } from "./scale";
 import { cursorReadout } from "./cursors";
 import { formatSampleRate, formatSiDuration, formatSiFrequency } from "../../format";
@@ -171,6 +174,19 @@ class GraphModule extends AwicModule {
   private recStatusEl!: HTMLElement;
   private gapBannerEl!: HTMLElement;
   private plotHintEl!: HTMLElement;
+  private coverageOverlay!: CoverageOverlay;
+  /** The range on screen, as last shown in View start/end; `null` on a freshly mounted plot. */
+  private viewRange: TimeRange | null = null;
+  /** What the Live traces on the plot cover. */
+  private liveLoaded: TimeRange | null = null;
+  /** The recording's retained span. */
+  private liveLimits: TimeRange | null = null;
+  /** The Live view changed and its data has not arrived; `liveViewAsked` once the server knows. */
+  private liveViewPending = false;
+  private liveViewAsked = false;
+  /** What of the Single capture is drawn, and the parts of it that arrived as summaries. */
+  private streamBounds: TimeRange | null = null;
+  private streamCoarse: CoarseSpan[] = [];
 
   private channelsPopoverBtn!: HTMLButtonElement;
   private channelsPopoverPanel!: HTMLElement;
@@ -480,6 +496,7 @@ class GraphModule extends AwicModule {
         <div class="relative min-h-0 min-w-0 flex-1">
           <div id="plot" class="plot absolute inset-0 overflow-hidden bg-awic-bg [&>*]:h-full [&>*]:w-full"></div>
           <p id="plot-hint" class="pointer-events-none absolute inset-0 m-0 flex items-center justify-center p-6 text-center text-sm text-awic-fg-muted"></p>
+          <div id="plot-coverage" aria-hidden="true" class="pointer-events-none absolute inset-0 overflow-hidden"></div>
           <div id="gap-banner" class="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 rounded-md bg-awic-danger-bg px-2 py-1 text-xs text-awic-danger empty:hidden"></div>
         </div>
         <!-- Beside the plot on a wide window; below ${SIDE_PANEL_DRAWER_PX}px it
@@ -583,6 +600,7 @@ class GraphModule extends AwicModule {
     this.recStatusEl = this.requireEl("#rec-status");
     this.gapBannerEl = this.requireEl("#gap-banner");
     this.plotHintEl = this.requireEl("#plot-hint");
+    this.coverageOverlay = new CoverageOverlay(this.requireEl("#plot-coverage"));
 
     this.channelsPopoverBtn = this.requireEl("#popover-channels-btn");
     this.channelsPopoverPanel = this.requireEl("#popover-channels-panel");
@@ -702,6 +720,8 @@ class GraphModule extends AwicModule {
           this.streamTraces = new TraceAccumulator();
           this.streamPlacer = new FrameSpanPlacer(this.streamRateHz());
           this.streamTracesFor = frame.header.streamId;
+          this.streamBounds = null;
+          this.streamCoarse = [];
           this.streamViewFollows = true;
           this.streamDrawn = false;
           this.streamRedrawMs = 0;
@@ -732,6 +752,10 @@ class GraphModule extends AwicModule {
         }
         const traces = viewFrameToTraces(frame, { rateHz: this.liveRateHz, channels: this.liveChannels });
         renderer.setTraces({ traces });
+        const loaded = tracesTimeBounds(traces);
+        this.liveLoaded = loaded;
+        // An answer to a view the user has since changed again is not the last word.
+        if (this.liveViewAsked) this.liveViewPending = false;
         this.liveFrameCount += 1;
         this.dataset.liveFrames = String(this.liveFrameCount);
         this.markPlotHasData();
@@ -745,16 +769,16 @@ class GraphModule extends AwicModule {
         // just built, not the header (see `tracesTimeBounds`'s doc comment):
         // a digital-runs frame's `item_count` counts runs, not samples.
         if (this.liveViewState.following) {
-          const bounds = tracesTimeBounds(traces);
-          if (bounds) {
-            renderer.setViewport(bounds.t0, bounds.t1);
-            this.showViewRange(bounds.t0, bounds.t1);
-            if (bounds.t1 > this.liveFrameHeadSeconds) {
-              this.liveFrameHeadSeconds = bounds.t1;
+          if (loaded) {
+            renderer.setViewport(loaded.t0, loaded.t1);
+            this.showViewRange(loaded.t0, loaded.t1);
+            if (loaded.t1 > this.liveFrameHeadSeconds) {
+              this.liveFrameHeadSeconds = loaded.t1;
               this.renderTimeLimits();
             }
           }
         }
+        this.renderCoverage();
       }),
     );
     // The plot follows the app's theme (SPEC §11.1): CSS handles every other
@@ -1100,6 +1124,7 @@ class GraphModule extends AwicModule {
     this.streamDrawn = true;
     this.streamViewFollows = true;
     const bounds = tracesTimeBounds(traces);
+    this.streamBounds = bounds;
     if (bounds) {
       renderer.setViewport(bounds.t0, bounds.t1);
       this.showViewRange(bounds.t0, bounds.t1);
@@ -1194,6 +1219,9 @@ class GraphModule extends AwicModule {
       renderer = this.replaceRenderer(this.rendererId);
     }
     if (!renderer) throw new Error("graph module: renderer was not constructed");
+    // A mount starts empty; whoever fills it says what is on screen.
+    this.viewRange = null;
+    this.liveLoaded = null;
     const layout = this.currentLayout();
     try {
       renderer.mount(this.plotEl, layout);
@@ -1279,6 +1307,33 @@ class GraphModule extends AwicModule {
     for (const [el, t] of [[this.viewStartEl, t0], [this.viewEndEl, t1]] as const) {
       if (document.activeElement !== el) el.value = String(Number(t.toFixed(9)));
     }
+    this.viewRange = { t0, t1 };
+    this.renderCoverage();
+  }
+
+  /** Marks what is still loading, where the data ends and how much more there is (`view-coverage.ts`). */
+  private renderCoverage(): void {
+    const live = this.mode === "live";
+    const recording = live ? this.liveRecordings.find((r) => r.rec === this.liveRecId) : undefined;
+    const found = coverage({
+      view: this.viewRange,
+      loaded: live ? this.liveLoaded : this.streamBounds,
+      limits: live ? this.liveLimits : this.streamBounds,
+      following: live && this.liveViewState.following,
+      growing: live ? recording?.state === "recording" : this.acqState.state === "running",
+      dropped: (recording?.first_sample ?? 0) > 0,
+    });
+    const margin = this.renderer?.id === "plotly" ? PLOTLY_MARGIN : { l: 0, r: 0 };
+    this.coverageOverlay.setInsets(margin.l, margin.r);
+    this.coverageOverlay.render({
+      ...found,
+      view: this.viewRange,
+      busy: this.phase === "starting" || (live ? this.liveViewId !== null && this.liveViewPending : this.acqState.state === "running"),
+      note:
+        !live && detailExhausted(this.viewRange, this.streamCoarse, this.plotPixelWidth())
+          ? "Part of this arrived summarized: zooming in shows no more detail"
+          : null,
+    });
   }
 
   /** Re-reads AWIC's current theme colors off the plot's own element and applies them (SPEC §11.1). */
@@ -1383,7 +1438,11 @@ class GraphModule extends AwicModule {
     const renderer = this.renderer;
     const streamId = this.streamTracesFor;
     if (placed.length === 0 || !renderer || streamId === null) return;
-    for (const { frame, spanSeconds } of placed) this.streamTraces.add(frameToTraces(frame, this.streamTraceContext(spanSeconds)));
+    for (const { frame, spanSeconds } of placed) {
+      this.streamTraces.add(frameToTraces(frame, this.streamTraceContext(spanSeconds)));
+      const coarse = coarseSpan(frame, spanSeconds ?? this.streamTimebaseSeconds());
+      if (coarse) this.streamCoarse.push(coarse);
+    }
     if (this.mode !== "single") return;
     if (!this.streamDrawn) {
       this.streamDrawn = true;
@@ -1398,6 +1457,7 @@ class GraphModule extends AwicModule {
       // view stayed where it was and a capture that arrived in one frame was
       // drawn off screen until a double-click. Fit the new capture here.
       const bounds = tracesTimeBounds(traces);
+      this.streamBounds = bounds;
       if (bounds) {
         renderer.setViewport(bounds.t0, bounds.t1);
         this.showViewRange(bounds.t0, bounds.t1);
@@ -1462,12 +1522,23 @@ class GraphModule extends AwicModule {
         : undefined;
     if (!summary || !(summary.rate_hz > 0)) {
       renderer.setTimeLimits(null);
+      this.liveLimits = null;
+      this.renderCoverage();
       return;
     }
-    renderer.setTimeLimits({
+    this.liveLimits = {
       t0: summary.first_sample / summary.rate_hz,
       t1: Math.max(headSeconds(summary), this.liveFrameHeadSeconds),
-    });
+    };
+    renderer.setTimeLimits(this.liveLimits);
+    this.renderCoverage();
+    // A paused view that reaches past "now" gets one frame and no more: ask
+    // again as the recording grows into it.
+    const { viewRange: view, liveLoaded: loaded } = this;
+    if (summary.state === "recording" && !this.liveViewState.following && !this.liveViewPending && view && loaded) {
+      const wanted = Math.min(view.t1, this.liveLimits.t1);
+      if (wanted - loaded.t1 > (view.t1 - view.t0) * 0.02) this.flushViewUpdate();
+    }
   }
 
   private markPlotHasData(): void {
@@ -1498,8 +1569,10 @@ class GraphModule extends AwicModule {
     // the rest of the capture would land outside it: widen it as it grows -
     // unless the user has zoomed or panned meanwhile, which a redraw every
     // 100 ms would otherwise undo.
-    if (!this.streamViewFollows) return;
     const bounds = tracesTimeBounds(traces);
+    this.streamBounds = bounds;
+    this.renderCoverage();
+    if (!this.streamViewFollows) return;
     if (bounds) {
       renderer.setViewport(bounds.t0, bounds.t1);
       this.showViewRange(bounds.t0, bounds.t1);
@@ -1554,6 +1627,7 @@ class GraphModule extends AwicModule {
     this.acqStatusEl.dataset.state = activity.kind;
     this.acqStatusEl.className = `truncate text-sm font-medium ${ACQ_STATUS_CLASS[activity.kind] ?? "text-awic-fg-muted"}`;
     this.renderRunStopButtons();
+    this.renderCoverage();
     // A new capture makes the results on screen history: re-mark them.
     if (this.currentImageCapture() !== this.measurementsCurrentCapture) this.renderMeasurements();
   }
@@ -1687,6 +1761,8 @@ class GraphModule extends AwicModule {
       this.liveRateHz = rateHz;
       this.liveChannels = channels;
       this.liveViewState = initialLiveViewState();
+      this.liveViewPending = true;
+      this.liveViewAsked = true; // by `rec.view` below
       this.liveSnapshotCapture = null;
       this.renderSnapshotSection();
       this.resetDecodeResults();
@@ -1869,6 +1945,9 @@ class GraphModule extends AwicModule {
   private setLiveViewState(next: LiveViewState): void {
     if (next.following !== this.liveViewState.following) this.liveViewChangedAt = performance.now();
     this.liveViewState = next;
+    this.liveViewPending = true;
+    this.liveViewAsked = false;
+    this.renderCoverage();
   }
 
   /**
@@ -1877,6 +1956,8 @@ class GraphModule extends AwicModule {
    * it on the status line. The frame filter sends it again.
    */
   private onViewUpdateFailed(): void {
+    this.liveViewPending = false;
+    this.renderCoverage();
     this.recStatusEl.textContent = "could not change the view — retrying";
     this.recStatusEl.title = this.recStatusEl.textContent;
   }
@@ -1886,6 +1967,9 @@ class GraphModule extends AwicModule {
     const view = this.liveViewId;
     if (view === null) return;
     const columns = columnsForWidth(this.plotPixelWidth());
+    this.liveViewPending = true;
+    this.liveViewAsked = true;
+    this.renderCoverage();
     if (this.liveViewState.following) {
       this.ctx.ws
         .send("rec.view.update", { view, follow_s: followWindowSeconds(this.currentFollowWindowSeconds()), columns })
@@ -2817,6 +2901,8 @@ class GraphModule extends AwicModule {
     const t1 = Number(this.viewEndEl.value);
     if (!Number.isFinite(t0) || !Number.isFinite(t1) || !this.renderer) return;
     this.renderer.setViewport(t0, t1);
+    if (this.mode === "single") this.streamViewFollows = false;
+    this.showViewRange(t0, t1);
     if (this.mode === "live" && this.liveViewId !== null) {
       this.setLiveViewState(pauseAtViewport(t0, t1));
       this.renderLiveStatus();
