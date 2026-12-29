@@ -39,6 +39,35 @@ export function followWindowSeconds(requestedSeconds: number): number {
 }
 
 /**
+ * How much time to show around a match or frame the user jumps to: what is on
+ * screen when the view is paused, but never more than the follow window.
+ */
+export function jumpSpanSeconds(view: LiveViewState, followWindow: number): number {
+  if (view.following || view.t0 === null || view.t1 === null) return followWindow;
+  const span = view.t1 - view.t0;
+  return span > 0 ? Math.min(span, followWindow) : followWindow;
+}
+
+/** A decoded frame the user clicks fills at least this share of the plot, so that its bytes can be read... */
+const FRAME_MIN_SHARE = 0.25;
+/** ... and at most this one, so that its edges are on screen too. */
+const FRAME_MAX_SHARE = 0.8;
+
+/** How much time to show around a decoded frame `length` seconds long, starting from `current`. */
+export function frameSpanSeconds(length: number, current: number): number {
+  if (!(length > 0)) return current;
+  return Math.min(Math.max(current, length / FRAME_MAX_SHARE), length / FRAME_MIN_SHARE);
+}
+
+/** Whether everything in `inner` is in `outer` too. */
+export function rangeCovers(
+  outer: { readonly t0: number; readonly t1: number },
+  inner: { readonly t0: number; readonly t1: number },
+): boolean {
+  return inner.t0 >= outer.t0 && inner.t1 <= outer.t1;
+}
+
+/**
  * `rec.view`'s `columns` (SPEC §3.4) from the plot's own pixel width — "one
  * pair per screen column" (§3.2's backpressure note applies to the same
  * idea here): more columns than the plot can show wastes bandwidth on

@@ -54,6 +54,14 @@ describe("summaryLine", () => {
     );
   });
 
+  it("counts transactions for a bus", () => {
+    const rows = [
+      { startSample: 0, endSample: 100 },
+      { startSample: 500, endSample: 1000 },
+    ];
+    expect(summaryLine("i2c", summarizeDecode([], 1_000_000), null, rows, 1_000_000)).toBe("2 transactions in 1.000 ms");
+  });
+
   it("counts frames when none carried data", () => {
     const summary = summarizeDecode([framingError(0)], 1000);
     expect(summaryLine("uart", summary, null)).toMatch(/^1 frame in /);

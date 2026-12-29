@@ -14,7 +14,10 @@
 //! second one's edges that fall while the first one is high; for SCL→SDA
 //! those are exactly the STARTs and STOPs — few, paired, and far fewer than
 //! the clock's edges — while for any other pairing about half of all edges
-//! land there. Both lines must also rest high (open drain).
+//! land there. Both lines must also rest high (open drain): the longest
+//! steady stretch of each is high, or — where the bus is held low before or
+//! after its traffic, longer than it ever rests — a STOP is followed by the
+//! next START with no edge on either line in between.
 //!
 //! How SPI is recognized: a data line changes at most once per clock cycle,
 //! right at (or just after) one of the clock's two edges — the shift edge —
@@ -62,6 +65,16 @@ const SPI_MIN_CS_SHARE: f64 = 0.98;
 /// A chip select is released within this many clock pulses of the last
 /// clock edge of a transfer.
 const SPI_CS_RELEASE_PULSES: u64 = 16;
+/// A chip select released later than that is still one if the clock runs in
+/// this share of its asserted stretches...
+const SPI_MIN_CS_WINDOW_SHARE: f64 = 0.9;
+/// ... and if the time it is asserted without the clock running is at most
+/// this share of the time from one transfer to the next. A slow line that
+/// happens to be at one level during every transfer is not that close.
+const SPI_MAX_CS_SLACK_SHARE: f64 = 0.25;
+/// Least share of STOPs directly followed by a START for a bus that does not
+/// rest high the longest.
+const I2C_MIN_FRAMED_SHARE: f64 = 0.8;
 /// Largest share of the edges a line may have more than one of in the same
 /// clock pulse and still be SPI data (bit transitions are one per pulse).
 const SPI_MAX_REPEAT_SHARE: f64 = 0.05;
@@ -76,6 +89,14 @@ const UNDERSAMPLED_MIN_SHORT_REST_SHARE: f64 = 0.5;
 /// A line at the sampling limit has more than this many times the edges of
 /// every other line: crosstalk never has more edges than its source.
 const UNDERSAMPLED_MIN_EDGE_RATIO: u64 = 2;
+
+/// The stop bits have to be wrong for at least this share of the characters
+/// before the resting level is doubted, and at least this many times rarer
+/// the other way up.
+const UART_MIN_BAD_STOP_SHARE: f64 = 0.1;
+const UART_POLARITY_RATIO: f64 = 4.0;
+/// A longer steady run, in bits, is a pause (or a break), not a character.
+const UART_MAX_CHARACTER_BITS: f64 = 12.0;
 
 /// Largest share of a line's pulses that may have one and the same length in
 /// bits for it to still read as UART characters. Text has runs of many
@@ -317,6 +338,29 @@ struct PairCounts {
     repeats: u64,
     /// `a`'s edge count at `b`'s last edge: which pulse of `a` it was in.
     last_pulse: Option<u64>,
+    /// `b` rose while `a` was high (a STOP) and neither has changed since.
+    after_stop: bool,
+    /// STOPs followed by a START, and by anything else.
+    stops_then_start: u64,
+    stops_then_other: u64,
+    /// `a` as a chip select for the clock `b`, by `a`'s level `[low, high]`.
+    windows: [Windows; 2],
+    /// `b`'s first and last edge in `a`'s present steady stretch.
+    clocked: Option<(u64, u64)>,
+}
+
+/// The steady stretches of one line at one level, as windows on a clock.
+#[derive(Clone, Copy, Default)]
+struct Windows {
+    /// Stretches between two edges.
+    total: u64,
+    /// ... in which the clock ran.
+    clocked: u64,
+    /// Samples of those before the clock's first edge and after its last.
+    slack: u64,
+    /// Where the first and the last of them began.
+    first: u64,
+    last: u64,
 }
 
 impl Default for PairCounts {
@@ -328,6 +372,11 @@ impl Default for PairCounts {
             by_elapsed: [[0; 2]; ELAPSED_BUCKETS],
             repeats: 0,
             last_pulse: None,
+            after_stop: false,
+            stops_then_start: 0,
+            stops_then_other: 0,
+            windows: [Windows::default(); 2],
+            clocked: None,
         }
     }
 }
@@ -346,6 +395,48 @@ impl PairCounts {
             sums.1 += u64::from(counts[1]);
         }
         sums
+    }
+
+    /// Whether nearly every STOP led straight to the next START.
+    fn rests_between_transactions(&self) -> bool {
+        let stops = self.stops_then_start + self.stops_then_other;
+        self.stops_then_start >= 2
+            && self.stops_then_start as f64 >= I2C_MIN_FRAMED_SHARE * stops as f64
+    }
+
+    /// `a` ends a steady stretch at `level`, from `start` to `at`.
+    fn end_window(&mut self, level: bool, start: u64, at: u64, complete: bool) {
+        let clocked = self.clocked.take();
+        if !complete {
+            return; // cut off by the survey's start: its length is unknown
+        }
+        let w = &mut self.windows[usize::from(level)];
+        w.total += 1;
+        if let Some((first, last)) = clocked {
+            if w.clocked == 0 {
+                w.first = start;
+            }
+            w.last = start;
+            w.clocked += 1;
+            w.slack += (first - start) + (at - last);
+        }
+    }
+
+    /// Whether `a`, asserted at `level`, frames `b`'s bursts closely enough
+    /// for a chip select (`span`: the survey's length, in place of the time
+    /// between transfers when there is only one).
+    fn frames_clock(&self, level: bool, span: u64) -> bool {
+        let w = &self.windows[usize::from(level)];
+        if w.clocked == 0 || (w.clocked as f64) < SPI_MIN_CS_WINDOW_SHARE * w.total as f64 {
+            return false;
+        }
+        let slack = w.slack as f64 / w.clocked as f64;
+        let period = if w.clocked > 1 {
+            (w.last - w.first) as f64 / (w.clocked - 1) as f64
+        } else {
+            span as f64
+        };
+        slack <= SPI_MAX_CS_SLACK_SHARE * period
     }
 }
 
@@ -387,6 +478,23 @@ impl Surveyor {
             if changed == 0 {
                 continue;
             }
+            for a in 0..self.lanes.len() {
+                let lane = &self.lanes[a];
+                if (changed >> lane.bit) & 1 == 0 {
+                    continue;
+                }
+                let (level, start) = (lane.level, lane.run_start);
+                let complete = lane.first_edge.is_some();
+                for (b, p) in self.pairs[a].iter_mut().enumerate() {
+                    if a == b {
+                        continue;
+                    }
+                    p.end_window(level, start, t.sample_index, complete);
+                    if std::mem::take(&mut p.after_stop) {
+                        p.stops_then_other += 1;
+                    }
+                }
+            }
             // Every lane's edge first, so a coincident edge of the clock is
             // already its last edge when the pairs look at it.
             for lane in &mut self.lanes {
@@ -421,12 +529,18 @@ impl Surveyor {
                     if (changed >> bi) & 1 == 1 {
                         continue; // simultaneous edges say nothing about order
                     }
+                    let first = p.clocked.map_or(t.sample_index, |c| c.0);
+                    p.clocked = Some((first, t.sample_index));
                     if !high {
                         p.while_low += 1;
                     } else if rising {
                         p.rising_while_high += 1;
+                        p.after_stop = true;
                     } else {
                         p.falling_while_high += 1;
+                        if std::mem::take(&mut p.after_stop) {
+                            p.stops_then_start += 1;
+                        }
                     }
                 }
             }
@@ -479,7 +593,8 @@ impl Surveyor {
                 }
                 let (starts, stops) = (p.falling_while_high, p.rising_while_high);
                 let boundary_share = (starts + stops) as f64 / data_edges as f64;
-                let both_idle_high = channels[i].idle_level && channels[j].idle_level;
+                let both_idle_high = (channels[i].idle_level && channels[j].idle_level)
+                    || p.rests_between_transactions();
                 // SDA must hold while SCL rises, so data edges on the very
                 // sample SCL rises at are no I²C — they are SPI data shifted
                 // on that edge (mode 2 with a pulled-up MISO otherwise reads
@@ -528,7 +643,8 @@ impl Surveyor {
             if claimed[i] {
                 continue;
             }
-            if let Some(guess) = self.spi_with_clock(i, &channels, &mut claimed) {
+            let span = end_sample.saturating_sub(self.start_sample);
+            if let Some(guess) = self.spi_with_clock(i, &channels, &mut claimed, span) {
                 guesses.push(guess);
             }
         }
@@ -556,10 +672,11 @@ impl Surveyor {
                 .filter(|e| has_varied_runs(&lane.sequence, self.rate_hz, e))
             {
                 claimed[k] = true;
+                let idle = uart_idle_level(lane, channels[k].idle_level, self.rate_hz, &estimate);
                 guesses.push(Guess::Uart {
                     channel: lane.bit,
                     estimate,
-                    inverted: !channels[k].idle_level,
+                    inverted: !idle,
                 });
             }
         }
@@ -579,6 +696,7 @@ impl Surveyor {
         i: usize,
         channels: &[ChannelSurvey],
         claimed: &mut [bool],
+        span: u64,
     ) -> Option<Guess> {
         let clock = &self.lanes[i];
         if clock.edges < SPI_MIN_CLOCK_EDGES || channels[i].activity == Activity::GlitchesOnly {
@@ -610,23 +728,27 @@ impl Surveyor {
         // releases right after a burst's last clock edge — a quiet line that
         // merely sits still while the clock runs (an idle UART) does not.
         // That release is also why the data test below would take it for a
-        // data line, so CS is looked for first.
+        // data line, so CS is looked for first. A driver may also release CS
+        // long after the last clock edge (57-93 us at 1 MHz on the bench):
+        // then every stretch it is asserted must hold a burst, and little
+        // else. A line of nothing but glitches selects no chip.
         let cs = (0..self.lanes.len())
-            .filter(|&k| k != i && !claimed[k])
+            .filter(|&k| k != i && !claimed[k] && channels[k].activity != Activity::GlitchesOnly)
             .filter_map(|k| {
                 let lane = &self.lanes[k];
                 if lane.edges < 2 || lane.edges * 4 > clock.edges {
                     return None;
                 }
                 let (l, h) = self.pairs[i][k].near(SPI_CS_RELEASE_PULSES * pulse);
-                if l + h < lane.edges / 2 {
-                    return None;
-                }
                 let p = &self.pairs[k][i];
                 let while_high = p.rising_while_high + p.falling_while_high;
                 let active_high = while_high > p.while_low;
                 let asserted = while_high.max(p.while_low);
                 let total = while_high + p.while_low;
+                let closely = l + h >= lane.edges / 2;
+                if !closely && !p.frames_clock(active_high, span) {
+                    return None;
+                }
                 (total > 0 && asserted as f64 >= SPI_MIN_CS_SHARE * total as f64).then_some((
                     asserted,
                     k,
@@ -686,6 +808,80 @@ impl Surveyor {
             undersampled,
         })
     }
+}
+
+/// The level a UART line idles at. Normally where it rests longest; but a pin
+/// that was low until its UART was set up, or after it was closed, may be low
+/// for longer than any pause between characters. Those stretches have no edge
+/// on one side, so among the complete runs only a pause is longer than a
+/// character. Without one the stop bits decide: read the wrong way up, many
+/// are wrong. (Not all: in ASCII text without pauses bit 7 of one character
+/// passes for the stop bit of the next.)
+fn uart_idle_level(l: &Lane, resting: bool, rate_hz: u64, e: &BaudEstimate) -> bool {
+    let bit = rate_hz as f64 / e.measured;
+    // The kept runs begin at the first edge. Glitches join their neighbours.
+    let mut runs: Vec<(bool, u64)> = Vec::with_capacity(l.sequence.len());
+    let mut level = !l.start_level;
+    for &len in &l.sequence {
+        match runs.last_mut() {
+            Some(last) if len <= GLITCH_SAMPLES || last.0 == level => last.1 += len,
+            _ => runs.push((level, len)),
+        }
+        level = !level;
+    }
+    let pauses = |at: bool| {
+        runs.iter()
+            .filter(|r| r.0 == at && r.1 as f64 > UART_MAX_CHARACTER_BITS * bit)
+            .count()
+    };
+    match (pauses(resting), pauses(!resting)) {
+        (0, 0) => {}
+        (0, _) => return !resting,
+        _ => return resting,
+    }
+    // Start to stop: 8N1, then one bit more (parity), one less, two more.
+    for bits in [10, 11, 9, 12] {
+        let bad = |idle| bad_stop_share(&runs, idle, bit, bits);
+        if let (Some(as_is), Some(flipped)) = (bad(resting), bad(!resting)) {
+            let clear = |good: f64, bad: f64| {
+                bad >= UART_MIN_BAD_STOP_SHARE && good * UART_POLARITY_RATIO <= bad
+            };
+            if clear(as_is, flipped) {
+                return resting;
+            }
+            if clear(flipped, as_is) {
+                return !resting;
+            }
+        }
+    }
+    resting
+}
+
+/// Share of the characters, `bits` long from start to stop, whose stop bit is
+/// wrong if the line idles at `idle`. `None` without a whole character.
+fn bad_stop_share(runs: &[(bool, u64)], idle: bool, bit: f64, bits: u32) -> Option<f64> {
+    let stop_at = (f64::from(bits) - 0.5) * bit;
+    let (mut characters, mut bad) = (0u64, 0u64);
+    let mut k = 0;
+    while k < runs.len() {
+        if runs[k].0 == idle {
+            k += 1;
+            continue;
+        }
+        // Run `k` begins with a start bit: find the run its stop bit is in.
+        let mut end = runs[k].1 as f64;
+        while end <= stop_at && k + 1 < runs.len() {
+            k += 1;
+            end += runs[k].1 as f64;
+        }
+        if end <= stop_at {
+            break; // the last character is not all there
+        }
+        characters += 1;
+        bad += u64::from(runs[k].0 != idle);
+        k += 1;
+    }
+    (characters > 0).then(|| bad as f64 / characters as f64)
 }
 
 /// Whether a line whose pulses are all glitches toggles back and forth in
@@ -1450,5 +1646,144 @@ mod tests {
             "{:?}",
             survey.guesses
         );
+    }
+
+    /// A UART pin that is low before it is set up, for longer than the line
+    /// ever idles afterwards, was reported as inverted.
+    #[test]
+    fn a_uart_line_held_low_before_its_traffic_is_not_inverted() {
+        for inverted in [false, true] {
+            let mut w = Wave::default();
+            let mut t = 50_000;
+            w.set(t, 0, true);
+            t += 500;
+            uart_write(&mut w, &mut t, 0, 104, b"Hello, bench! 0123456789\r\n");
+            let mut tr = w.packed(0);
+            if inverted {
+                for x in &mut tr {
+                    x.value ^= 1;
+                }
+            }
+            let mut s = Surveyor::new(&[0], 1_000_000, 0, tr[0].value);
+            s.push(&tr);
+            let survey = s.finish(t + 100);
+            assert_eq!(
+                survey.channels[0].idle_level, inverted,
+                "rests at the wrong level"
+            );
+            assert!(
+                matches!(survey.guesses[..], [Guess::Uart { inverted: i, .. }] if i == inverted),
+                "{:?}",
+                survey.guesses
+            );
+        }
+    }
+
+    /// ASCII without a pause reads as characters either way up; the pauses
+    /// between the lines of text tell which way is right.
+    #[test]
+    fn pauses_give_the_polarity_of_back_to_back_text() {
+        let mut w = Wave::default();
+        let mut t = 80_000;
+        w.set(t, 0, true);
+        t += 2_000;
+        for _ in 0..3 {
+            for &byte in b"temperature 21.5" {
+                uart_write(&mut w, &mut t, 0, 50, &[byte]);
+                t -= 50; // one stop bit
+            }
+            t += 5_000;
+        }
+        w.set(t, 0, false);
+        let tr = w.packed(0);
+        let mut s = Surveyor::new(&[0], 1_000_000, 0, 0);
+        s.push(&tr);
+        let survey = s.finish(t + 80_000);
+        assert!(
+            matches!(
+                survey.guesses[..],
+                [Guess::Uart {
+                    inverted: false,
+                    ..
+                }]
+            ),
+            "{:?}",
+            survey.guesses
+        );
+    }
+
+    /// An address scan on a bus that is low before its pins are set up and
+    /// after they are released: both lines rest low the longest.
+    #[test]
+    fn finds_i2c_on_a_bus_held_low_outside_its_traffic() {
+        let mut w = Wave::default();
+        let mut t = 100_000;
+        w.set(t, 4, true);
+        w.set(t + 2, 6, true);
+        t += 40;
+        for address in 8..40u8 {
+            i2c_write(&mut w, &mut t, 6, 4, 5, &[address << 1]);
+            t += 20;
+        }
+        w.set(t, 6, false);
+        w.set(t + 3, 4, false);
+        let tr = w.packed(0);
+        let mut s = Surveyor::new(&[4, 6], 1_000_000, 0, 0);
+        s.push(&tr);
+        let survey = s.finish(t + 100_000);
+        assert!(!survey.channels[0].idle_level && !survey.channels[1].idle_level);
+        assert!(
+            matches!(
+                survey.guesses[..],
+                [Guess::I2c {
+                    scl: 6,
+                    sda: 4,
+                    starts: 32,
+                    ..
+                }]
+            ),
+            "{:?}",
+            survey.guesses
+        );
+    }
+
+    /// CS set up early and released late, by many clock pulses, beside a slow
+    /// heartbeat that is low during every transfer: CS is CS, the heartbeat
+    /// is not, with or without CS among the surveyed lines.
+    #[test]
+    fn a_chip_select_released_late_is_found_and_a_heartbeat_is_not_one() {
+        let mut w = Wave::default();
+        for n in 0..12u64 {
+            let start = 1_000 + n * 93_000;
+            let mut t = start + 285;
+            w.set(start, 7, false);
+            let payload = [(0x9F, 0), (0x5F, 0), (0x55, 0)];
+            spi_transfer(&mut w, &mut t, (1, 2, 5, None), 0, 1, 0, &payload);
+            w.set(t + 72, 7, true);
+            w.set(start + 25_000, 3, true);
+            w.set(start + 45_000, 3, false);
+        }
+        // Slowed down so that the pulses are no glitches.
+        let mut tr = w.packed(1 << 7);
+        for x in &mut tr {
+            x.sample_index *= 5;
+        }
+        let end = 5 * 12 * 93_000;
+        for (bits, want) in [(&[1, 2, 3, 7][..], Some(7)), (&[1, 2, 3][..], None)] {
+            let mut s = Surveyor::new(bits, 5_000_000, 0, tr[0].value);
+            s.push(&tr);
+            let survey = s.finish(end);
+            let cs = survey.guesses.iter().find_map(|g| match g {
+                Guess::Spi {
+                    clk: 1,
+                    data,
+                    cs,
+                    cs_active_high: false,
+                    ..
+                } if data == &[2] => Some(*cs),
+                _ => None,
+            });
+            assert_eq!(cs, Some(want), "{:?}", survey.guesses);
+        }
     }
 }

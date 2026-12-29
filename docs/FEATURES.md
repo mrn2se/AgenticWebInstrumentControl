@@ -209,6 +209,10 @@ test points, for trying AWIC, and for demos, with no hardware (crate `awic-sim`)
   arrives.
 - Measurements grouped per capture with time, rate and length; earlier captures marked; SI
   prefixes and no more digits than the converter resolves.
+- Decode panel: one row per transaction with its address and bytes; a click shows that transaction
+  with its bytes labelled on the plot, and the list stays to step through.
+- USB tree with connecting lines and an icon per kind of device.
+- Actions are buttons; choices (Single/Live, theme) are a segmented control; tabs are underlined.
 - A toolbar that keeps its shape across states and modes; sample rates in MS/s.
 - MCP log: *Follow* unticks when you scroll up to read and ticks again at the bottom.
 - Compact layout: no page scroll at any window size on any tab; narrow windows stack or fold the

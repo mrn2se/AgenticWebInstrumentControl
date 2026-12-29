@@ -96,7 +96,7 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
   await roles.first().selectOption({ label: 'D7' });
   await graph.locator('#decode-apply').click();
   await page.waitForTimeout(300);
-  const refusal = await graph.locator('#decode-error').textContent();
+  const refusal = await graph.locator('#decode-note').textContent();
   check(/D0/.test(refusal), `a decode on the wrong wire says where the traffic is (${refusal})`);
   await roles.first().selectOption({ label: 'D0' });
   await graph.locator('#decode-apply').click();
