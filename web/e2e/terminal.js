@@ -228,17 +228,16 @@ async function closeActiveTab(page) {
 
   // --- 6. Decode a recording live --------------------------------------------
   await selectSource(page, 'Decode');
-  await page.evaluate(async (rec) => {
+  await page.evaluate(async (device) => {
     const m = document.querySelector('awic-module-terminal');
-    m.querySelector('#settings').click();
-    await new Promise((r) => setTimeout(r, 800));
-    const recSel = m.querySelector('#decode-rec');
-    recSel.value = String(rec); recSel.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 800)); // choosing the source opens its settings
+    const deviceSel = m.querySelector('#decode-device');
+    deviceSel.value = device; deviceSel.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 300));
     const dec = m.querySelector('#decode-decoder');
     dec.value = 'uart'; dec.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 300));
-  }, rec);
+  }, LA);
   const roleOptions = await page.evaluate(() => [...document.querySelector('awic-module-terminal').querySelectorAll('#decode-roles select[data-role="rx"] option')].map((o) => `${o.value}:${o.textContent}`));
   await page.evaluate((ch) => {
     const sel = document.querySelector('awic-module-terminal').querySelector('#decode-roles select[data-role="rx"]');

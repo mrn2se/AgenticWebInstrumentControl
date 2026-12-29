@@ -1,18 +1,16 @@
 //! Feeds the `decode` terminal source's live decoders on the recorder's
 //! append path (SPECIFICATION.md §11.2), the same pattern `wait.rs` uses for
 //! `rec.wait`: each open decode session registers a [`DecodeListener`]
-//! holding its own decoder instance and resume point, driven forward by
+//! holding its own [`LiveText`] and resume point, driven forward by
 //! [`feed_listeners`] right after every append.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex as StdMutex;
 
 use tokio::sync::mpsc;
 
-use awic_proto::DecoderId;
-
 use super::RecordingEntry;
-use crate::decode::render_terminal;
+use crate::live_text::LiveText;
 
 /// What a listener sends toward its terminal session
 /// (`terminal::decode_source::DecodeConnection` turns this into
@@ -29,24 +27,38 @@ pub enum DecodeEvent {
 /// configurations can watch the same recording independently, each at its
 /// own pace) plus where it has decoded up to.
 pub struct DecodeListener {
-    decoder_id: DecoderId,
-    decoder: StdMutex<Box<dyn awic_decode::Decoder>>,
+    live: StdMutex<LiveText>,
+    /// Bytes the session was too slow to take since the last that got through.
+    lost: AtomicUsize,
     resume_sample: AtomicU64,
     tx: mpsc::Sender<DecodeEvent>,
 }
 
 impl DecodeListener {
-    pub fn new(
-        decoder_id: DecoderId,
-        decoder: Box<dyn awic_decode::Decoder>,
-        start_sample: u64,
-        tx: mpsc::Sender<DecodeEvent>,
-    ) -> Self {
+    pub fn new(live: LiveText, start_sample: u64, tx: mpsc::Sender<DecodeEvent>) -> Self {
         Self {
-            decoder_id,
-            decoder: StdMutex::new(decoder),
+            live: StdMutex::new(live),
+            lost: AtomicUsize::new(0),
             resume_sample: AtomicU64::new(start_sample),
             tx,
+        }
+    }
+
+    /// Queues text for the session; what does not fit is counted and said.
+    fn send(&self, mut bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        let len = bytes.len();
+        let lost = self.lost.load(Ordering::SeqCst);
+        if lost > 0 {
+            let mut marked = format!("[... {lost} bytes dropped ...]").into_bytes();
+            marked.append(&mut bytes);
+            bytes = marked;
+        }
+        match self.tx.try_send(DecodeEvent::Data(bytes)) {
+            Ok(()) => self.lost.store(0, Ordering::SeqCst),
+            Err(_) => self.lost.store(lost + len, Ordering::SeqCst),
         }
     }
 }
@@ -83,18 +95,9 @@ pub fn feed_listeners(entry: &RecordingEntry) {
                 value: r.value,
             })
             .collect();
-        let anns = l
-            .decoder
-            .lock()
-            .unwrap()
-            .feed(&input, known_until.min(head));
+        let bytes = l.live.lock().unwrap().feed(&input, known_until.min(head));
         l.resume_sample.store(head, Ordering::SeqCst);
-        if !anns.is_empty() {
-            let bytes = render_terminal(l.decoder_id, &anns);
-            if !bytes.is_empty() {
-                let _ = l.tx.try_send(DecodeEvent::Data(bytes));
-            }
-        }
+        l.send(bytes);
         true
     });
 }
@@ -103,8 +106,10 @@ pub fn feed_listeners(entry: &RecordingEntry) {
 /// stopped or errored — SPEC §11.2's "ends cleanly when the recording
 /// stops"), mirroring `wait::end_all`.
 pub fn end_all(entry: &RecordingEntry, reason: String) {
+    let head = entry.read_rec().head_sample();
     let mut listeners = entry.decode_listeners.lock().unwrap();
     for l in listeners.drain(..) {
+        l.send(l.live.lock().unwrap().finish(head));
         let _ = l.tx.try_send(DecodeEvent::Ended(reason.clone()));
     }
 }

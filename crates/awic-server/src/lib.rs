@@ -21,6 +21,7 @@ pub mod decode;
 pub mod dispatch;
 pub mod error;
 pub mod http;
+pub mod live_text;
 pub mod mcp;
 pub mod origin;
 pub mod recorder;

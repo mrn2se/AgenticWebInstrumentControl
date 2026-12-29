@@ -5,8 +5,9 @@ import { FitAddon } from "@xterm/addon-fit";
 
 import { AwicModule } from "../../shell/module";
 import { registerModule } from "../../shell/registry";
-import type { ChannelRole, DecodeOpenSpec, DecoderInfo, RecListResult, SerialSettings, TerminalSourceInfo } from "../../proto/types";
-import { buildDecodeConfig, initialOptionInputs, type RawOptionValue } from "../decoder-form";
+import type { ChannelRole, DecodeOpenSpec, DecoderInfo, RecordingSummary, SerialSettings, TerminalSourceInfo, TerminalState } from "../../proto/types";
+import { AUTO_RATE, autoRateOptionId, buildDecodeConfig, initialOptionInputs, type RawOptionValue } from "../decoder-form";
+import { decodeChannels, decodeDevices } from "./decode-devices";
 import type { DecodedTermFrame } from "../../ws/term-frame";
 import { toErrorInfo } from "../../ws/errors";
 import { findSource, groupSources } from "./sources-view";
@@ -128,18 +129,24 @@ class TerminalModule extends AwicModule {
   private levelFilterSelect!: HTMLSelectElement;
 
   private decodeSettingsEl!: HTMLElement;
-  private decodeRecSelect!: HTMLSelectElement;
+  private decodeDeviceSelect!: HTMLSelectElement;
   private decodeDecoderSelect!: HTMLSelectElement;
   private decodeRolesEl!: HTMLElement;
   private decodeOptionsEl!: HTMLElement;
+  private decodeDiagnosticsEl!: HTMLInputElement;
   private decodeFormErrorEl!: HTMLElement;
   private decoders: readonly DecoderInfo[] = [];
-  private decodeRecordings: RecListResult | null = null;
+  private decodeRecordings: readonly RecordingSummary[] = [];
+  /** The decoder the role and option rows below were filled in for. */
+  private decodeFormFor: string | null = null;
   private decodeRoleBindings: Map<ChannelRole, number | undefined> = new Map();
   private decodeOptionInputs: Map<string, RawOptionValue> = new Map();
 
   private sessions: SessionMap = new Map();
   private readonly panes = new Map<number, OpenPane>();
+  /** What arrived for a session before the answer to `term.open` that names it. */
+  private readonly early = new Map<number, { frames: DecodedTermFrame[]; state: { state: TerminalState; msg: string | null } | null }>();
+  private opening = 0;
   private activeSessionId: number | null = null;
   private lastSources: readonly TerminalSourceInfo[] = [];
 
@@ -158,7 +165,7 @@ class TerminalModule extends AwicModule {
     this.innerHTML = `
       <div class="relative flex flex-none flex-wrap items-center gap-2 border-b border-awic-border bg-awic-bg-raised px-4 py-2">
         <select id="source" class="${SELECT}"></select>
-        <button id="settings" type="button" class="${BUTTON_BASE} ${BUTTON_NEUTRAL}" title="Serial settings">⚙ Settings</button>
+        <button id="settings" type="button" class="${BUTTON_BASE} ${BUTTON_NEUTRAL}" title="Settings of the chosen source">⚙ Settings</button>
         <button id="open" type="button" class="${BUTTON_BASE} ${BUTTON_PRIMARY}">Open</button>
         <label id="level-filter-label" hidden class="flex items-center gap-1.5 text-sm text-awic-fg-muted">
           Level
@@ -193,8 +200,8 @@ class TerminalModule extends AwicModule {
           </div>
           <div id="decode-settings" hidden class="flex flex-col gap-2">
             <div class="${POPOVER_ROW}">
-              <label class="min-w-[5rem] text-awic-fg-muted" for="decode-rec">Recording</label>
-              <select id="decode-rec" class="${SELECT}"></select>
+              <label class="min-w-[5rem] text-awic-fg-muted" for="decode-device">Device</label>
+              <select id="decode-device" class="${SELECT}"></select>
             </div>
             <div class="${POPOVER_ROW}">
               <label class="min-w-[5rem] text-awic-fg-muted" for="decode-decoder">Decoder</label>
@@ -202,6 +209,11 @@ class TerminalModule extends AwicModule {
             </div>
             <div id="decode-roles" class="flex flex-col gap-1"></div>
             <div id="decode-options" class="flex flex-col gap-1"></div>
+            <label class="${POPOVER_ROW}" title="Shows errors and a wrong speed in colour, with remarks. Off: the decoded text alone.">
+              <span class="min-w-[5rem] text-awic-fg-muted">diagnostics</span>
+              <input id="decode-diagnostics" type="checkbox" checked />
+            </label>
+            <p class="max-w-xs text-xs text-awic-fg-muted">Decodes while a Live recording of the device runs (Graph tab), and goes on with the next one.</p>
             <p id="decode-form-error" class="text-xs text-awic-danger empty:hidden"></p>
           </div>
         </div>
@@ -232,12 +244,13 @@ class TerminalModule extends AwicModule {
     this.populateSettingsOptions();
 
     this.decodeSettingsEl = this.requireEl("#decode-settings");
-    this.decodeRecSelect = this.requireEl("#decode-rec");
+    this.decodeDeviceSelect = this.requireEl("#decode-device");
+    this.decodeDiagnosticsEl = this.requireEl("#decode-diagnostics");
     this.decodeDecoderSelect = this.requireEl("#decode-decoder");
     this.decodeRolesEl = this.requireEl("#decode-roles");
     this.decodeOptionsEl = this.requireEl("#decode-options");
     this.decodeFormErrorEl = this.requireEl("#decode-form-error");
-    this.decodeRecSelect.addEventListener("change", () => this.onDecodeSelectionChanged());
+    this.decodeDeviceSelect.addEventListener("change", () => this.renderDecodeRoles());
     this.decodeDecoderSelect.addEventListener("change", () => this.onDecodeSelectionChanged());
 
     this.settingsButton.addEventListener("click", () => {
@@ -246,7 +259,12 @@ class TerminalModule extends AwicModule {
     this.baudSelect.addEventListener("change", () => {
       this.customBaudInput.hidden = this.baudSelect.value !== "custom";
     });
-    this.sourceSelect.addEventListener("change", () => this.renderSelectionDetails());
+    this.sourceSelect.addEventListener("change", () => {
+      this.statusEl.textContent = "";
+      this.renderSelectionDetails();
+      // A decode always needs its lines chosen; the other sources can just open.
+      this.popoverEl.hidden = findSource(this.lastSources, this.sourceSelect.value)?.kind !== "decode";
+    });
     this.openButton.addEventListener("click", () => this.handleOpenClick());
     this.levelFilterSelect.addEventListener("change", () => this.handleLevelFilterChange());
 
@@ -258,13 +276,9 @@ class TerminalModule extends AwicModule {
     // another tab never reached the pane.
     this.ctx.ws.events.on((event) => {
       if (event.event !== "term.state") return;
-      this.sessions = applySessionState(this.sessions, event.session, event.state);
-      this.renderTabs();
-      this.panes
-        .get(event.session)
-        ?.term.write(
-          `\r\n\x1b[90m[session ${stateBadge(event.state)}${event.msg ? `: ${event.msg}` : ""}]\x1b[0m\r\n`,
-        );
+      const { session, state, msg } = event;
+      if (this.panes.has(session)) this.showState(session, state, msg ?? null);
+      else if (this.opening > 0) this.earlyFor(session).state = { state, msg: msg ?? null };
     });
     this.ctx.ws.termFrames.on((frame) => this.handleTermFrame(frame));
   }
@@ -302,6 +316,18 @@ class TerminalModule extends AwicModule {
     this.openSource(detail, DEFAULT_SERIAL_SETTINGS).catch(() => {
       /* surfaced via this.statusEl inside openSource */
     });
+  }
+
+  private showState(session: number, state: TerminalState, msg: string | null): void {
+    this.sessions = applySessionState(this.sessions, session, state);
+    this.renderTabs();
+    this.panes.get(session)?.term.write(`\r\n\x1b[90m[session ${stateBadge(state)}${msg ? `: ${msg}` : ""}]\x1b[0m\r\n`);
+  }
+
+  private earlyFor(session: number): { frames: DecodedTermFrame[]; state: { state: TerminalState; msg: string | null } | null } {
+    let entry = this.early.get(session);
+    if (!entry) this.early.set(session, (entry = { frames: [], state: null }));
+    return entry;
   }
 
   // --- sources -------------------------------------------------------
@@ -397,7 +423,7 @@ class TerminalModule extends AwicModule {
 
   // --- decode source (SPEC §6, §11.2, T21) ----------------------------
 
-  /** Loads `decode.list`/`rec.list` once per popover open (cheap, and both change rarely enough within one session) then (re)builds the role/option rows for whatever recording+decoder are currently selected. */
+  /** Loads `decode.list`/`rec.list` once per popover open (cheap, and both change rarely enough within one session), then fills in the choices. */
   private async prepareDecodeForm(): Promise<void> {
     this.decodeFormErrorEl.textContent = "";
     try {
@@ -405,26 +431,28 @@ class TerminalModule extends AwicModule {
         const list = await this.ctx.ws.send("decode.list", {});
         this.decoders = list.decoders;
       }
-      this.decodeRecordings = await this.ctx.ws.send("rec.list", {});
+      this.decodeRecordings = (await this.ctx.ws.send("rec.list", {})).recordings;
     } catch (err) {
       this.decodeFormErrorEl.textContent = toErrorInfo(err).msg;
       return;
     }
-    this.renderDecodeRecOptions();
+    this.renderDecodeDeviceOptions();
     this.renderDecodeDecoderOptions();
   }
 
-  private renderDecodeRecOptions(): void {
-    const previous = this.decodeRecSelect.value;
-    this.decodeRecSelect.replaceChildren();
-    for (const summary of this.decodeRecordings?.recordings ?? []) {
-      const option = document.createElement("option");
-      option.value = String(summary.rec);
-      option.textContent = `#${summary.rec} — ${summary.device} (${summary.state})`;
-      this.decodeRecSelect.appendChild(option);
-    }
-    const stillPresent = (this.decodeRecordings?.recordings ?? []).some((r) => String(r.rec) === previous);
-    if (stillPresent) this.decodeRecSelect.value = previous;
+  private renderDecodeDeviceOptions(): void {
+    const previous = this.decodeDeviceSelect.value;
+    const devices = decodeDevices(this.ctx.store.get().devices, this.decodeRecordings);
+    this.decodeDeviceSelect.replaceChildren(
+      ...devices.map(({ id, label, live }) => {
+        const option = document.createElement("option");
+        option.value = id;
+        option.textContent = live ? `${label} (recording)` : label;
+        return option;
+      }),
+    );
+    const chosen = devices.find((d) => d.id === previous) ?? devices.find((d) => d.live) ?? devices[0];
+    this.decodeDeviceSelect.value = chosen?.id ?? "";
   }
 
   private renderDecodeDecoderOptions(): void {
@@ -438,7 +466,9 @@ class TerminalModule extends AwicModule {
     }
     const stillPresent = this.decoders.some((d) => d.id === previous);
     this.decodeDecoderSelect.value = stillPresent ? previous : (this.decoders[0]?.id ?? "");
-    this.onDecodeSelectionChanged();
+    // The source list refreshes on its own: what has been filled in stays.
+    if (this.decodeFormFor === this.decodeDecoderSelect.value) this.renderDecodeRoles();
+    else this.onDecodeSelectionChanged();
   }
 
   private currentDecoderInfo(): DecoderInfo | null {
@@ -446,15 +476,16 @@ class TerminalModule extends AwicModule {
   }
 
   private decodeAvailableChannels(): readonly { readonly channel: number; readonly label: string }[] {
-    const rec = Number(this.decodeRecSelect.value);
-    const summary = this.decodeRecordings?.recordings.find((r) => r.rec === rec);
-    return (summary?.channels ?? []).map((c) => ({ channel: c.channel, label: c.name }));
+    return decodeChannels(this.ctx.store.get().devices, this.decodeRecordings, this.decodeDeviceSelect.value);
   }
 
   private onDecodeSelectionChanged(): void {
     const decoder = this.currentDecoderInfo();
+    this.decodeFormFor = decoder?.id ?? null;
     this.decodeRoleBindings = new Map();
     this.decodeOptionInputs = decoder ? initialOptionInputs(decoder) : new Map();
+    const autoRate = decoder ? autoRateOptionId(decoder.id) : null;
+    if (autoRate !== null) this.decodeOptionInputs.set(autoRate, AUTO_RATE);
     this.renderDecodeRoles();
     this.renderDecodeOptions();
   }
@@ -541,24 +572,41 @@ class TerminalModule extends AwicModule {
         input.className = `w-24 ${SELECT}`;
         if (spec.min !== null && spec.min !== undefined) input.min = String(spec.min);
         if (spec.max !== null && spec.max !== undefined) input.max = String(spec.max);
-        input.value = String(this.decodeOptionInputs.get(spec.id) ?? spec.default);
-        input.addEventListener("change", () => {
-          const next = new Map(this.decodeOptionInputs);
-          next.set(spec.id, input.value);
-          this.decodeOptionInputs = next;
-        });
+        const raw = this.decodeOptionInputs.get(spec.id);
+        const isAuto = raw === AUTO_RATE;
+        input.value = String(isAuto ? spec.default : (raw ?? spec.default));
+        input.disabled = isAuto;
+        const set = (value: string): void => {
+          this.decodeOptionInputs = new Map(this.decodeOptionInputs).set(spec.id, value);
+        };
+        input.addEventListener("change", () => set(input.value));
         row.appendChild(input);
+        if (spec.id === autoRateOptionId(decoder.id)) {
+          const label = document.createElement("label");
+          label.className = "flex items-center gap-1 text-awic-fg-muted";
+          label.title = "Detect the speed from the line, and follow it when it changes";
+          const auto = document.createElement("input");
+          auto.type = "checkbox";
+          auto.dataset.autoRate = spec.id;
+          auto.checked = isAuto;
+          auto.addEventListener("change", () => {
+            input.disabled = auto.checked;
+            set(auto.checked ? AUTO_RATE : input.value);
+          });
+          label.append(auto, "auto");
+          row.appendChild(label);
+        }
       }
       this.decodeOptionsEl.appendChild(row);
     }
   }
 
-  /** Builds the `decode` source's `term.open` payload from the form, or shows the first validation error and returns `null` (SPEC T21: recording + decoder + channels + options). */
+  /** Builds the `decode` source's `term.open` payload from the form, or shows the first validation error and returns `null` (device + decoder + channels + options). */
   private readDecodeOpenSpec(): DecodeOpenSpec | null {
     const decoder = this.currentDecoderInfo();
-    const rec = Number(this.decodeRecSelect.value);
-    if (!decoder || !Number.isFinite(rec)) {
-      this.decodeFormErrorEl.textContent = "select a recording and a decoder";
+    const device = this.decodeDeviceSelect.value;
+    if (!decoder || !device) {
+      this.decodeFormErrorEl.textContent = device ? "choose a decoder" : "no device with digital channels is connected";
       return null;
     }
     const built = buildDecodeConfig(decoder, this.decodeRoleBindings, this.decodeOptionInputs);
@@ -567,7 +615,13 @@ class TerminalModule extends AwicModule {
       return null;
     }
     this.decodeFormErrorEl.textContent = "";
-    return { rec, decoder: decoder.id, channels: [...built.config.channels], options: [...built.config.options] };
+    return {
+      device,
+      decoder: decoder.id,
+      channels: [...built.config.channels],
+      options: [...built.config.options],
+      diagnostics: this.decodeDiagnosticsEl.checked,
+    };
   }
 
   private readCustomSerialSettings(): SerialSettings | null {
@@ -596,7 +650,10 @@ class TerminalModule extends AwicModule {
     const selected = findSource(this.lastSources, sourceId);
     if (selected?.kind === "decode") {
       const decode = this.readDecodeOpenSpec();
-      if (!decode) return; // validation message already shown in the popover
+      if (!decode) {
+        this.popoverEl.hidden = false; // the message is in there
+        return;
+      }
       this.openSource(sourceId, undefined, decode).catch(() => {
         /* surfaced via this.statusEl inside openSource */
       });
@@ -611,6 +668,7 @@ class TerminalModule extends AwicModule {
 
   private async openSource(sourceId: string, serial?: SerialSettings, decode?: DecodeOpenSpec): Promise<void> {
     this.statusEl.textContent = "";
+    this.opening += 1;
     try {
       const result = await this.ctx.ws.send("term.open", { source: sourceId, serial, decode });
       const session: SessionViewModel = {
@@ -624,9 +682,17 @@ class TerminalModule extends AwicModule {
       this.ensurePane(session);
       this.renderTabs();
       this.selectSession(session.sessionId);
+      this.popoverEl.hidden = true;
+      this.panes.get(session.sessionId)?.term.focus();
+      const early = this.early.get(session.sessionId);
+      for (const frame of early?.frames ?? []) this.handleTermFrame(frame);
+      if (early?.state && early.state.state !== session.state) this.showState(session.sessionId, early.state.state, early.state.msg);
     } catch (err) {
-      this.statusEl.textContent = `Could not open ${sourceId}: ${toErrorInfo(err).msg}`;
+      this.statusEl.textContent = `Could not open ${findSource(this.lastSources, sourceId)?.label ?? sourceId}: ${toErrorInfo(err).msg}`;
       throw err;
+    } finally {
+      this.opening -= 1;
+      if (this.opening === 0) this.early.clear();
     }
   }
 
@@ -825,7 +891,10 @@ class TerminalModule extends AwicModule {
 
   private handleTermFrame(frame: DecodedTermFrame): void {
     const pane = this.panes.get(frame.header.sessionId);
-    if (!pane) return;
+    if (!pane) {
+      if (this.opening > 0) this.earlyFor(frame.header.sessionId).frames.push(frame);
+      return;
+    }
 
     if (pane.logLines === null) {
       // Serial (and anything else non-log): raw bytes straight through, no

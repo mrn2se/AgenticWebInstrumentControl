@@ -303,7 +303,7 @@ impl Decoder for SpiDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::render_spi;
+    use crate::terminal::{render_lines, TextProtocol};
     use crate::test_util::{assert_all_split_points, assert_same_result, build_plan};
     use proptest::proptest;
 
@@ -546,7 +546,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            render_spi(&anns),
+            render_lines(TextProtocol::Spi { cs: true }, &anns),
             vec!["MOSI: A5 01  MISO: 3C FE".to_string()]
         );
     }
@@ -613,7 +613,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            render_spi(&anns),
+            render_lines(TextProtocol::Spi { cs: false }, &anns),
             vec!["MOSI: 11".to_string(), "MOSI: 22".to_string()]
         );
     }

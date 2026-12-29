@@ -147,7 +147,9 @@ An xterm.js tab with shared, server-side sessions on four sources:
   being power-cycled;
 - the **SCPI console** on AWIC's own engine;
 - the **server log** at info and above, plus every mutation with its origin, with a level filter;
-- live **decoder output** from a recording.
+- **live decoded text** from an analyzer's lines: UART as text, I²C, SPI, CAN and 1-Wire one line per
+  transaction. UART and CAN speed is detected and followed; errors and a wrong speed show in colour
+  (switchable), and a session goes on with the next Live recording.
 
 MCP has the same serial ports: `serial_list`, `serial_open`, `serial_write`, `serial_read`,
 `serial_expect`, `serial_close`.

@@ -602,7 +602,7 @@ impl Decoder for OneWireDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::render_onewire;
+    use crate::terminal::{render_lines, TextProtocol};
     use crate::test_util::{assert_all_split_points, assert_same_result, build_plan};
     use crate::transactions::{GroupProtocol, TransactionGrouper};
     use proptest::proptest;
@@ -779,7 +779,7 @@ mod tests {
         let bits = anns.iter().filter(|a| a.level == LEVEL_BIT).count();
         assert_eq!(bits, 8 + 64 + 8 + 8 + 8 + 16);
         assert_eq!(
-            render_onewire(&anns),
+            render_lines(TextProtocol::OneWire, &anns),
             [
                 "reset  Match ROM  28-00000A1B2C3D  44",
                 "reset  Skip ROM  BE  50  05",
