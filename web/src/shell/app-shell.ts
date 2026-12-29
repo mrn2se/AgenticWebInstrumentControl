@@ -5,6 +5,7 @@ import { type ErrorEntry, dismissError } from "../store/state";
 import type { ConnectionState } from "../ws/client";
 import type { ThemeChoice } from "./theme";
 import { activationRequests } from "./activation";
+import { SEGMENT_TRACK, setSegment, tabColors } from "./controls";
 import { REPO_URL, WEB_BUILD, type ServerBuild, describeBuild, noticeLinks } from "../build-info";
 
 const STATUS_LABEL: Record<ConnectionState, string> = {
@@ -21,20 +22,11 @@ const STATUS_DOT_CLASS: Record<ConnectionState, string> = {
   offline: "bg-awic-danger",
 };
 
-// A colorless base plus exactly one color variant: when two classes on one
-// element set the same property (say `text-awic-fg-muted` and
-// `text-awic-accent-fg`), Tailwind's compiled rule order decides, not the
-// order in the class attribute — which left the active tab's label
-// unreadable (muted text on the accent background).
-const TAB_BASE = "flex-none whitespace-nowrap rounded-md border px-2.5 py-1.5 text-sm font-medium transition-colors md:px-3";
-const TAB_INACTIVE = "border-transparent text-awic-fg-muted hover:bg-awic-bg hover:text-awic-fg";
-const TAB_ACTIVE = "border-awic-accent bg-awic-accent text-awic-accent-fg";
+const TAB_BASE = "flex-none whitespace-nowrap border-b-2 px-1.5 py-1.5 text-sm font-medium transition-colors md:px-3";
 
 const LINK = "text-awic-accent underline hover:opacity-80";
 
-const THEME_BTN_BASE = "rounded-md border px-1.5 py-1 text-xs font-medium transition-colors md:px-2";
-const THEME_BTN_INACTIVE = "border-awic-border bg-awic-bg-raised text-awic-fg-muted hover:bg-awic-bg";
-const THEME_BTN_ACTIVE = "border-awic-accent bg-awic-accent text-awic-accent-fg";
+const BUTTON = "rounded-md border border-awic-border bg-awic-bg-raised px-2 py-1 text-xs font-medium hover:bg-awic-bg";
 
 /**
  * The application shell: tab navigation over registered modules, a
@@ -84,7 +76,7 @@ export class AppShell extends HTMLElement {
           <span id="status-dot" class="h-2.5 w-2.5 rounded-full bg-awic-fg-muted"></span>
           <span id="status-label" class="hidden md:inline"></span>
         </span>
-        <div id="theme-switch" class="flex flex-none gap-1"></div>
+        <div id="theme-switch" class="${SEGMENT_TRACK}" role="group" aria-label="Theme"></div>
       </header>
       <div id="errors" class="flex flex-col gap-1 px-4 py-2 empty:hidden"></div>
       <main id="content" class="flex min-h-0 flex-1 flex-col"></main>
@@ -109,7 +101,7 @@ export class AppShell extends HTMLElement {
         </dl>
         <p id="about-notices" class="m-0 mb-4 flex flex-wrap gap-x-4 text-sm"></p>
         <div class="flex justify-end">
-          <button id="about-close" type="button" class="${THEME_BTN_BASE} ${THEME_BTN_INACTIVE}">Close</button>
+          <button id="about-close" type="button" class="${BUTTON}">Close</button>
         </div>
         </div>
       </dialog>
@@ -251,7 +243,7 @@ export class AppShell extends HTMLElement {
     for (const descriptor of modules) {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = `${TAB_BASE} ${TAB_INACTIVE}`;
+      button.className = `${TAB_BASE} ${tabColors(false)}`;
       button.textContent = descriptor.title;
       button.dataset.moduleId = descriptor.id;
       // Hidden until the server says it has a use for it.
@@ -298,7 +290,10 @@ export class AppShell extends HTMLElement {
   private highlightTab(id: string): void {
     const buttons = this.tabsEl.querySelectorAll<HTMLButtonElement>("button");
     for (const button of buttons) {
-      button.className = `${TAB_BASE} ${button.dataset.moduleId === id ? TAB_ACTIVE : TAB_INACTIVE}`;
+      const active = button.dataset.moduleId === id;
+      button.className = `${TAB_BASE} ${tabColors(active)}`;
+      if (active) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
     }
   }
 
@@ -326,8 +321,7 @@ export class AppShell extends HTMLElement {
       button.title = `${label} theme`;
       button.setAttribute("aria-label", `${label} theme`);
       const active = choice === ctx.theme.choice;
-      button.className = `${THEME_BTN_BASE} ${active ? THEME_BTN_ACTIVE : THEME_BTN_INACTIVE}`;
-      button.setAttribute("aria-pressed", String(active));
+      setSegment(button, active, "small");
       button.addEventListener("click", () => {
         ctx.theme.setChoice(choice);
         this.renderThemeSwitch(ctx);

@@ -1,3 +1,4 @@
+import { tabColors } from "../../shell/controls";
 import "@xterm/xterm/css/xterm.css";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -71,9 +72,7 @@ const BUTTON_BASE = "rounded-md border px-3 py-1.5 text-sm font-medium disabled:
 const BUTTON_NEUTRAL = "border-awic-border bg-awic-bg-raised hover:bg-awic-bg";
 const BUTTON_PRIMARY = "border-awic-accent bg-awic-accent text-awic-accent-fg hover:bg-awic-accent";
 const POPOVER_ROW = "flex items-center gap-2 text-sm";
-const TAB_BASE = "flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-sm";
-const TAB_INACTIVE = "border-awic-border bg-awic-bg-raised";
-const TAB_ACTIVE = "border-awic-accent bg-awic-accent text-awic-accent-fg";
+const TAB_BASE = "flex cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-2 py-1 text-sm";
 
 /** Lines kept per log session for re-deriving the view when the level
  * filter changes — capped well above the server's own 1000-line ring
@@ -782,7 +781,9 @@ class TerminalModule extends AwicModule {
     this.tabsEl.replaceChildren();
     for (const session of this.sessions.values()) {
       const tab = document.createElement("div");
-      tab.className = `${TAB_BASE} ${session.sessionId === this.activeSessionId ? TAB_ACTIVE : TAB_INACTIVE}`;
+      const active = session.sessionId === this.activeSessionId;
+      tab.className = `${TAB_BASE} ${tabColors(active)}`;
+      tab.dataset.active = String(active);
       tab.addEventListener("click", () => this.selectSession(session.sessionId));
 
       const label = document.createElement("span");

@@ -632,7 +632,8 @@ off  size  field
  8   ..    payload bytes
 ```
 
-Client → server input is JSON (`term.write`), since keystrokes are small. Terminal frames go
+Client → server input is JSON (`term.write`), since keystrokes are small. Writes to one session
+are handled in the order they were sent, though other requests run side by side (§3.1). Terminal frames go
 through the connection's bounded queue with the same drop-and-count policy as sample frames, and
 a dropped frame shows in the terminal as a visible `[… n bytes dropped …]` marker rather than
 silently missing text.
@@ -877,7 +878,8 @@ The WebGL2 renderer, `render/webgl2.ts`, no dependencies:
   labelled at the right edge. Plotly does not draw it.
 - **Interaction**: the wheel and a trackpad pinch zoom time about the cursor (Ctrl+wheel on a
   mouse at the wheel's rate; only small pixel deltas get the steeper pinch response); a sideways swipe or
-  Shift+wheel pans, as does dragging; double-click fits. Wheel deltas reported in lines or pages
+  Shift+wheel pans, as does dragging; double-click fits everything there is — in Live mode the
+  whole retained recording, not the piece last loaded. Wheel deltas reported in lines or pages
   are converted to pixels first, so a line-mode mouse zooms as fast as a pixel-mode one. Zoom-out
   stops at the fit-all view and a pan cannot push the data off screen: at least half of the
   visible window always shows data (in Live mode, data of the recording's retained span, whose
@@ -901,8 +903,16 @@ The graph runs in one of two modes, chosen in the toolbar:
 
 | Mode | Source | Behaviour |
 |---|---|---|
-| **Single** | `acq.*`, capture store | a finite, triggered capture; as before |
+| **Single** | `acq.*`, capture store | a finite capture of a chosen time, triggered or not |
 | **Live** | `rec.*`, recorder (§2.8) | a follow view of the running recording at up to 30 fps |
+
+Each mode keeps its own data: switching modes, or leaving the tab, and coming back shows the last
+capture or recording again, and a *Stop* pressed in Single over a running recording leaves the
+capture on screen alone. Single's **capture time** is 200 ms on a logic analyzer and 2 ms on a
+scope unless changed; the sample count that makes at the chosen rate is shown beside it. *Start* in
+Single over a Live recording **this tab started** stops that recording (it stays, to go back to) and
+then captures. One started by an agent or another tab is never ended that way: the status says the
+device is in use, and only *Stop* ends it.
 
 In Live mode, zooming or panning **pauses following** without pausing the recording: the view
 switches to a fixed range served from history (`rec.view.update`), and a *Follow* button resumes
@@ -916,7 +926,24 @@ back they can scroll. *Snapshot* turns the visible range into a capture (§2.8.5
 *Stop* ends the recording but keeps it on screen: the view freezes at the range shown at that
 moment, and zoom, pan, *Snapshot*, decode and search keep working over its whole history. The
 next *Start* closes it, and deletes it when this tab started it and no snapshot was taken from it.
-A pattern search box (§2.9) lists matches as clickable timestamps that jump the view.
+**What the plot does not show is marked** (`view-coverage.ts`, `coverage-overlay.ts`), in both modes.
+While a changed Live view waits for its data, or a capture is arriving, a bar moves along the top of
+the plot, and moving stripes cover the stretches whose data is not loaded yet; a zoom in keeps the
+coarser traces up meanwhile. Time that was never recorded has still, grey stripes. A label at each
+side says how much more there is (`‹ 1.2 s more`), or that the data ends there: *start*, *end*, *now*
+on a running recording, *older data dropped* once the memory budget has cost its beginning. Zoomed in
+on a part of a Single capture that arrived as summaries (§3.2), a note says that there is no more
+detail to see. With `prefers-reduced-motion` the marks stand still.
+A pattern search box (§2.9; Enter searches) lists matches as clickable timestamps that jump the view,
+keeping its zoom up to the width of the follow window. The follow window (0.2 s unless changed)
+applies to a running view at once, and *View start*/*View end* always show the range on screen.
+
+The Decode panel lists one row per protocol unit with what it carried: a UART character, a CAN
+frame, an I²C START..STOP as `0x3C W: 00 A5` (with a NACK named), an SPI chip-select window as
+`MOSI 9F 01 · MISO …`, a 1-Wire reset with its bytes. Clicking a row shows that unit whole, filling a
+quarter to 80 % of the plot, where its bytes are labelled. UART and CAN start with the bit rate on
+*auto*. In Live mode a view change decodes again only when the view leaves the range already decoded,
+so the list stays while the user steps through its rows. The server's notes on a decode that worked are not shown as errors.
 
 ### 5.4 Measurements
 
@@ -1274,7 +1301,12 @@ samples: a floating input or crosstalk, never decoded), burst rhythm and a one-l
 guesses — a UART line with its baud rate, an I²C clock/data pair with its bit rate, an SPI bus, a
 free-running clock with its frequency and duty. I²C is recognized by where the data line's edges fall
 relative to the clock's level: every data edge while the clock is high is by definition a START or a
-STOP, and on a real bus those are few and paired, which also tells SCL from SDA.
+STOP, and on a real bus those are few and paired, which also tells SCL from SDA. Both lines must rest
+high the longest, or, on a bus held low before its pins are set up or after they are released, at
+least 80 % of the STOPs (two or more) must be followed by the next START with no edge in between.
+A UART line's polarity comes from its pauses: the level of the complete runs longer than a character
+(12 bits). Without a pause the stop bits decide, and where they fit both ways up, the level the line
+rests at longest does.
 
 SPI is recognized the same way, from the other side: a data line changes at most once per clock
 pulse, at (or just after) the shift edge, so inside a clock burst — within two clock pulses of a
@@ -1287,7 +1319,10 @@ as the clock and holds one level for at least 98 % of the clock's edges — the 
 reported as `cs_active_high`. It is taken from the clock, not from where the line rests longest: a
 long transfer keeps CS asserted longer than the gaps between transfers. And it brackets the bursts:
 at least half its edges come within 16 clock pulses of a clock edge (the releases), which a quiet
-line that merely sits still while the clock runs — an idle UART — does not. CS is looked for before
+line that merely sits still while the clock runs — an idle UART — does not. A CS released later than
+that is accepted if the clock runs in at least 90 % of its asserted stretches and the asserted time
+without the clock is at most 25 % of the time from one transfer to the next, which a slow heartbeat
+beside the bus is not. A `glitches_only` line is never a CS. CS is looked for before
 the data lines, because its release follows the last clock edge as closely as a data change does.
 The guess is `spi {clk, data, cs, cs_active_high, mode, clock_hz, undersampled}`: `data` lists MOSI and MISO
 without saying which is which — both are clocked by the same edges, and only the board knows who
@@ -1624,8 +1659,11 @@ live view.
   Prod: the Rust binary serves `dist/`.
 - The USB tree view (N-1) is a component over `usb.tree`, with a per-port power switch: disabled and
   explained where the port is protected, replaced by the reason where its hub cannot switch it.
+  It is drawn as a tree: lines join every port to its hub, and an icon tells hubs, instruments,
+  serial ports, other devices and empty ports apart. The tree is at most 56 rem wide and centred, so
+  a switch stays near the name it belongs to on a wide window.
   Every row shows the device's type, maker, VID:PID, speed and declared current, with the power
-  switch and a **Power-cycle** button (`usb.cycle`) at its right edge. A row opens to show the
+  switch and a **Power-cycle** button (`usb.cycle`) at its right edge. A row opens (▸) to show the
   serial number and interfaces, and to name the port, mark the device under test (`usb.label`) and
   lock or unlock it.
 
@@ -1717,6 +1755,10 @@ The main element — plot or terminal — owns the viewport; configuration moves
 - One **toolbar row** per module under the tab bar: device, mode (Single/Live), run/stop, and
   buttons that open **popovers** for settings (channels and ranges, trigger, acquisition,
   renderer). Popovers close on Escape and outside click; they never push the plot down.
+- **A choice does not look like an action** (`shell/controls.ts`). An action is a button of its own,
+  filled with the accent color when it is the main one (*Start*). A choice between states —
+  Single/Live, the theme, Text/Hex, a port's lock — is one track holding all its options, the
+  chosen one outlined and never filled. Tabs are underlined text.
 - **The toolbar keeps its shape.** Nothing on it appears, disappears or changes width with state,
   so the plot never jumps and no button slides under the pointer: the status is a fixed slot
   (state on the first line, the Live retention line on the second; cut text in a tooltip),

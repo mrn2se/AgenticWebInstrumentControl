@@ -28,7 +28,7 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
   //    stayed on screen: a shadow-DOM module's own `:host { display }` rule
   //    outranked `[hidden]`. Light DOM plus Tailwind's `!important`
   //    `[hidden]` preflight rule is what keeps this fixed.)
-  const tabs = await page.locator('nav button').allTextContents();
+  const tabs = await page.locator("nav button:visible").allTextContents();
   check(tabs.length >= 2, `tabs present: ${JSON.stringify(tabs)}`);
   for (const tab of [...tabs, tabs[0]]) {
     await page.locator('nav button', { hasText: tab }).click();
@@ -362,7 +362,9 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
     const graph = document.querySelector('awic-app').querySelector('awic-module-graph');
     return graph.querySelector('#decode-error').textContent.trim();
   });
-  check(decodeError === '', `Decode: no error shown for a valid decode (got "${decodeError}")`);
+  // With nothing on the line there is no baud rate to detect, and it says so.
+  const quietLine = !fakeBench && decodeError.startsWith('baud_not_detected');
+  check(decodeError === '' || quietLine, `Decode: no error shown for a valid decode (got "${decodeError}")`);
   // Clicking a decoded frame must not throw (it centers the view, SPEC:
   // "clicking one centers the view on it") — a real console error would
   // already have failed the page's own error listener at the end of this
@@ -481,7 +483,7 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
     await page.locator('#theme-switch button', { hasText: theme }).click();
     await page.waitForTimeout(200);
     const contrast = await page.evaluate(() => {
-      const active = [...document.querySelectorAll('nav button')].find((b) => b.getAttribute('class').includes('bg-awic-accent'));
+      const active = document.querySelector('nav button[aria-current="page"]');
       if (!active) return null;
       const style = getComputedStyle(active);
       // WCAG relative luminance and contrast ratio of text over background.
@@ -492,8 +494,10 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
         });
         return 0.2126 * r + 0.7152 * g + 0.0722 * b;
       };
-      const [hi, lo] = [lum(style.color), lum(style.backgroundColor)].sort((a, b) => b - a);
-      return { color: style.color, background: style.backgroundColor, ratio: (hi + 0.05) / (lo + 0.05) };
+      // The tab itself is transparent: its background is the header's.
+      const background = getComputedStyle(active.closest('header')).backgroundColor;
+      const [hi, lo] = [lum(style.color), lum(background)].sort((a, b) => b - a);
+      return { color: style.color, background, ratio: (hi + 0.05) / (lo + 0.05) };
     });
     check(
       contrast !== null && contrast.ratio >= 3,

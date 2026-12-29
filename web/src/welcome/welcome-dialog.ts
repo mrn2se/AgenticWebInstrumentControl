@@ -1,3 +1,4 @@
+import { tabColors } from "../shell/controls";
 import { type InstallChoices, DEFAULT_CHOICES, afterInstallNote, buildInstallScript } from "./install-guide";
 import { traceBannerSvg } from "./trace-banner";
 
@@ -20,8 +21,6 @@ const SECONDARY = "rounded-md border border-awic-border bg-awic-bg-raised px-3 p
 const INPUT = "w-full rounded-md border border-awic-border bg-awic-bg px-2.5 py-1.5 text-sm text-awic-fg";
 const LINK = "text-awic-accent underline hover:opacity-80";
 const FIELD_LABEL = "mb-1 block text-sm font-medium";
-const TAB_ON = "border-awic-accent text-awic-fg";
-const TAB_OFF = "border-transparent text-awic-fg-muted hover:text-awic-fg";
 
 function esc(text: string): string {
   return text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] as string);
@@ -106,7 +105,7 @@ export class WelcomeDialog {
         button.role = "tab";
         button.setAttribute("aria-selected", String(id === this.tab));
         button.dataset.tab = id;
-        button.className = `-mb-px flex-none whitespace-nowrap border-b-2 px-3 py-1.5 text-sm font-medium ${id === this.tab ? TAB_ON : TAB_OFF}`;
+        button.className = `-mb-px flex-none whitespace-nowrap border-b-2 px-3 py-1.5 text-sm font-medium ${tabColors(id === this.tab)}`;
         button.textContent = label;
         button.addEventListener("click", () => {
           this.tab = id;

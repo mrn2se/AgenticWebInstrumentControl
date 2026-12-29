@@ -221,8 +221,13 @@ class Webgl2Renderer implements WaveformRenderer {
     if (this.dragState?.pointerId === e.pointerId) this.dragState = null;
   };
 
+  /**
+   * Fits everything there is: `timeLimits` where a view holds only part of
+   * it. In Live mode the traces are the piece last loaded, so fitting those
+   * after a zoom left the user in the same small window.
+   */
   private readonly handleDoubleClick = (): void => {
-    const bounds = this.traceBounds;
+    const bounds = this.timeLimits ?? this.traceBounds;
     if (!bounds) return;
     this.viewport = fitAllViewport(bounds);
     this.notifyViewportChange();

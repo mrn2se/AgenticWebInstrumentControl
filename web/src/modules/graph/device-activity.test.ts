@@ -75,6 +75,13 @@ describe("a recording holding the device", () => {
     expect(activity.detail).toContain("recording 7");
   });
 
+  it("lets Single's Start end a recording this tab started", () => {
+    const activity = deviceActivity(input({ mode: "single", recording: recording("recording"), own: true }));
+    expect(activity.canStart).toBe(true);
+    expect(activity.canStop).toBe(true);
+    expect(activityLine(activity)).toBe("recording — Start ends it and captures");
+  });
+
   it("reads the same in Live mode", () => {
     const activity = deviceActivity(input({ mode: "live", recording: recording("recording") }));
     expect(activity.kind).toBe("recording");
@@ -140,6 +147,8 @@ describe("a start that has been answered but not reported on", () => {
     const activity = deviceActivity(input({ acq: stopped }));
     expect(activity.kind).toBe("stopped");
     expect(activity.canStart).toBe(true);
+    expect(activityLine(activity)).toBe("Capture complete");
+    expect(activityLine(deviceActivity(input({ acq: stopped, captureSeconds: 0.2 })))).toBe("Capture complete, 200 ms");
   });
 });
 

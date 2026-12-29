@@ -31,7 +31,7 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
     const q = (s) => g.querySelector(s);
     return {
       rate: q('#rate') ? q('#rate').value : null,
-      samples: q('#samples') ? q('#samples').value : null,
+      captureMs: q('#capture-ms') ? q('#capture-ms').value : null,
       trigEnabled: q('#trigger-enabled') ? q('#trigger-enabled').checked : null,
       trigChannel: q('#trigger-channel') ? q('#trigger-channel').value : null,
       trigLevel: q('#trigger-level') ? q('#trigger-level').value : null,
@@ -53,7 +53,7 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
   await graph().locator('#rate').selectOption(slow);
   // Slow and long, so the window between the click and the reply is real and
   // the acquisition is still running when the checks look at it.
-  await graph().locator('#samples').fill('200000');
+  await graph().locator('#capture-ms').fill(String((200_000 / Number(slow)) * 1000));
   await openPopover('acq'); // close it again
   const before = await settings();
   check(before.rate === slow, `rate set to ${slow} (options: ${rates.length})`);
@@ -63,7 +63,7 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
   await page.waitForTimeout(2500);
   const after = await settings();
   check(after.rate === before.rate, `B-65 rate kept across a Start (${before.rate} -> ${after.rate})`);
-  check(after.samples === before.samples, `B-65 samples kept (${before.samples} -> ${after.samples})`);
+  check(after.captureMs === before.captureMs, `B-65 capture time kept (${before.captureMs} -> ${after.captureMs})`);
   check(
     JSON.stringify(after.offsets) === JSON.stringify(before.offsets),
     `B-65 offsets kept (${JSON.stringify(before.offsets)} -> ${JSON.stringify(after.offsets)})`,
@@ -124,14 +124,15 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
   check(/recording/.test(liveStatus), `B-66 Live reports the recording ("${liveStatus}")`);
 
   // Switching to Single while it records must show the same thing, with Stop
-  // offered rather than a Start the server will refuse.
+  // with Stop offered. Start works too: it is this tab's own recording, which
+  // makes way for the capture.
   await graph().locator('#mode-single').click();
   await page.waitForTimeout(500);
   const singleStatus = (await stateNow()).trim();
   const singleStartDisabled = await startDisabled();
   const singleStopDisabled = await graph().locator('#stop').isDisabled();
   check(/recording/.test(singleStatus), `B-66 Single reports the same recording ("${singleStatus}")`);
-  check(singleStartDisabled, 'B-66 Single does not offer a Start the server would refuse');
+  check(!singleStartDisabled, 'Single offers Start over a Live recording this tab started');
   check(!singleStopDisabled, 'B-66 Single offers Stop while a recording holds the device');
 
   // Stop keeps the recording on screen to look through; the next Start is what

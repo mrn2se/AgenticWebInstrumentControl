@@ -1,10 +1,12 @@
+import { SEGMENT_TRACK, setSegment } from "../../shell/controls";
 import { AwicModule } from "../../shell/module";
 import { registerModule } from "../../shell/registry";
 import { requestModuleActivation } from "../../shell/activation";
 import type { TerminalSourceInfo, UsbTreeResult } from "../../proto/types";
 import { toErrorInfo } from "../../ws/errors";
 import { describeCycle, describeInterface, detailRows, deviceFacts, deviceName } from "./device-view";
-import { UsbTreeModel, type PortRow } from "./tree-model";
+import { iconKind, iconSvg } from "./device-icon";
+import { UsbTreeModel, treeLines, type PortRow, type TreeLines } from "./tree-model";
 import { PortPowerTracker, portKey } from "./port-power";
 import { toggleViewModel, type ToggleViewModel } from "./toggle-view";
 import { PortProtectTracker } from "./port-protect";
@@ -13,6 +15,10 @@ import { serialSourceForDevice } from "./terminal-link";
 
 const TAG = "awic-module-usb";
 
+/** Width of one tree level, and of the icon column, whose middle carries the line to the rows below. */
+const LEVEL = "relative w-7 flex-none sm:w-9";
+const LINE = "absolute bg-awic-border";
+
 const REASON_CLASS = "text-xs text-awic-fg-muted";
 const ERROR_CLASS = "text-xs text-awic-danger";
 
@@ -20,15 +26,11 @@ const BUTTON_CLASS =
   "rounded-md border border-awic-border bg-awic-bg-raised px-2 py-0.5 text-xs enabled:hover:bg-awic-bg enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-55";
 
 /** The power switch: state is in the knob's position and the word as well as the color. */
-const SWITCH_BASE = "flex w-[7.25rem] items-center gap-2 rounded-md px-1 py-0.5 text-xs font-semibold";
+const SWITCH_BASE = "flex w-[5.75rem] items-center gap-2 rounded-md px-1 py-0.5 text-xs font-semibold";
 const TRACK_BASE = "flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 transition-colors";
 
 /** The server answers a cycle after the off time (1 s) and up to 5 s of waiting for the device. */
 const CYCLE_TIMEOUT_MS = 20_000;
-
-const LOCK_BTN_BASE = "px-2 py-0.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-55";
-const LOCK_BTN_ACTIVE = "bg-awic-accent text-awic-accent-fg";
-const LOCK_BTN_INACTIVE = "bg-awic-bg-raised text-awic-fg-muted enabled:hover:bg-awic-bg enabled:cursor-pointer";
 
 /** Text and look of the power switch. */
 function switchLook(toggle: ToggleViewModel): { text: string; track: string; knob: string } {
@@ -91,14 +93,18 @@ class UsbTreeModule extends AwicModule {
   protected override onInit(): void {
     // `min-h-0`: as a flex child its minimum height is otherwise its
     // content's, and a tall tree grew the page instead of scrolling here.
-    this.className = "block min-h-0 flex-1 overflow-auto p-6";
+    this.className = "block min-h-0 flex-1 overflow-auto p-4 md:p-6";
     this.innerHTML = `
+      <!-- As wide as a row needs: across a whole wide window the switches
+           ended up a hand's breadth from the names they belong to. -->
+      <div class="mx-auto max-w-4xl">
       <div class="mb-3 flex items-center justify-between gap-4">
         <h2 class="text-xl font-semibold">USB devices</h2>
         <button id="refresh" type="button" class="rounded-md border border-awic-border bg-awic-bg-raised px-3 py-1.5 text-sm hover:bg-awic-bg">Refresh</button>
       </div>
       <p id="usb-status" hidden class="mb-3 rounded-md bg-awic-danger-bg px-3 py-2 text-sm text-awic-danger"></p>
-      <ul id="tree" class="m-0 list-none p-0"></ul>
+      <ul id="tree" class="m-0 list-none overflow-hidden rounded-lg border border-awic-border bg-awic-bg-raised p-0 empty:hidden"></ul>
+      </div>
     `;
     this.listEl = this.requireEl<HTMLUListElement>("#tree");
     this.statusEl = this.requireEl("#usb-status");
@@ -318,14 +324,16 @@ class UsbTreeModule extends AwicModule {
       else this.listEl.insertBefore(el, next);
     };
 
-    for (const row of rows) {
+    const lines = treeLines(rows.map((row) => row.depth));
+    for (const [index, row] of rows.entries()) {
       if (row.depth === 0 && row.bus !== lastBus) {
         lastBus = row.bus;
         usedBuses.add(row.bus);
         let header = this.busHeaders.get(row.bus);
         if (!header) {
           header = document.createElement("li");
-          header.className = "pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-awic-fg-muted";
+          header.className = 
+            "border-b border-awic-border bg-awic-bg px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-awic-fg-muted not-first:border-t";
           this.busHeaders.set(row.bus, header);
         }
         header.textContent = `Bus ${String(row.bus).padStart(3, "0")}`;
@@ -337,7 +345,7 @@ class UsbTreeModule extends AwicModule {
         li = document.createElement("li");
         this.rowElements.set(row.key, li);
       }
-      this.renderRow(li, row);
+      this.renderRow(li, row, lines[index]!);
       place(li);
     }
 
@@ -349,7 +357,7 @@ class UsbTreeModule extends AwicModule {
     }
   }
 
-  private renderRow(li: HTMLLIElement, row: PortRow): void {
+  private renderRow(li: HTMLLIElement, row: PortRow, lines: TreeLines): void {
     // The depth-0 root row has no `UsbPort` behind it (the real root-hub
     // port isn't modeled on the wire), so there is nothing to switch.
     const key = row.hasToggle && row.parentHub !== null && row.portNumber !== null ? portKey(row.parentHub, row.portNumber) : null;
@@ -357,23 +365,19 @@ class UsbTreeModule extends AwicModule {
     const terminalSource = row.empty ? undefined : serialSourceForDevice(this.terminalSources, row.key);
     const open = this.opened.has(row.key);
 
-    const drawn = JSON.stringify([row, key && this.power.get(key), key && this.protect.get(key), note, terminalSource, open]);
+    const drawn = JSON.stringify([row, key && this.power.get(key), key && this.protect.get(key), note, terminalSource, open, lines]);
     if (this.drawn.get(row.key) === drawn) return;
     this.drawn.set(row.key, drawn);
     const focused = li.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
 
-    li.className = "border-b border-awic-border py-2 text-sm";
-    // Per-level indentation is inherently a dynamic, per-row numeric value —
-    // set directly rather than via a shared CSS rule (SPEC §11: readable
-    // tree indentation).
-    li.style.paddingLeft = `${row.depth * 1.5}rem`;
+    li.className = "flex items-stretch pr-3 pl-1 text-sm hover:bg-awic-bg/60";
     li.dataset.key = row.key;
 
     const line = this.div("flex flex-wrap items-center gap-x-3 gap-y-1");
-    line.append(this.renderDisclosure(row, open), this.renderIdentity(row));
+    line.append(this.renderIdentity(row));
     const actions = this.div("ml-auto flex items-center gap-2");
     if (terminalSource) actions.append(this.renderTerminalButton(terminalSource));
-    const messages = this.div("flex flex-wrap items-center gap-2 pl-7");
+    const messages = this.div("flex flex-wrap items-center gap-2");
     if (key) {
       const toggle = toggleViewModel(row, this.power.get(key));
       // Where the hub cannot switch the port there is no control, only the reason below.
@@ -388,19 +392,59 @@ class UsbTreeModule extends AwicModule {
       messages.append(this.span(REASON_CLASS, "plugged into the computer itself, which AWIC does not switch"));
     }
     messages.setAttribute("role", "status");
+    actions.append(this.renderDisclosure(row, open));
     line.append(actions);
-    li.replaceChildren(line);
-    if (messages.childElementCount > 0) li.append(messages);
-    if (open) li.append(this.renderDetails(row));
+    const body = this.div("min-w-0 flex-1 py-2 pl-1.5");
+    body.append(line);
+    if (messages.childElementCount > 0) body.append(messages);
+    if (open) body.append(this.renderDetails(row));
+    li.replaceChildren(...this.renderLines(row, lines), body);
 
     if (focused) li.querySelector<HTMLElement>(`[data-focus="${focused}"]`)?.focus();
+  }
+
+  /**
+   * The tree in front of a row: a column per level with the connecting
+   * lines, then the row's icon. The columns are as high as the row, details
+   * included, so the lines of neighbouring rows meet.
+   */
+  private renderLines(row: PortRow, lines: TreeLines): HTMLElement[] {
+    const columns = lines.through.map((goesOn) => {
+      const column = this.div(LEVEL);
+      if (goesOn) column.append(this.div(`${LINE} inset-y-0 left-1/2 w-px`));
+      return column;
+    });
+    if (row.depth > 0) {
+      const elbow = this.div(LEVEL);
+      // 1.375rem: the middle of the icon.
+      elbow.append(
+        this.div(`${LINE} top-0 left-1/2 w-px ${lines.last ? "h-[1.375rem]" : "bottom-0"}`),
+        this.div(`${LINE} top-[1.375rem] right-0 left-1/2 h-px`),
+      );
+      columns.push(elbow);
+    }
+    const kind = iconKind(row);
+    const look = {
+      hub: "border-awic-border bg-awic-bg text-awic-fg",
+      instrument: "border-awic-accent bg-awic-bg-raised text-awic-accent",
+      serial: "border-awic-border bg-awic-bg text-awic-ok",
+      device: "border-awic-border bg-awic-bg text-awic-fg-muted",
+      empty: "border-dashed border-awic-border bg-awic-bg-raised text-awic-border",
+    }[kind];
+    const holder = this.div(LEVEL);
+    if (lines.parent) holder.append(this.div(`${LINE} top-[1.375rem] bottom-0 left-1/2 w-px`));
+    const icon = this.div(`absolute top-2 left-1/2 grid h-7 w-7 -translate-x-1/2 place-items-center rounded-md border ${look}`);
+    icon.innerHTML = iconSvg(kind);
+    holder.append(icon);
+    columns.push(holder);
+    return columns;
   }
 
   private renderDisclosure(row: PortRow, open: boolean): HTMLButtonElement {
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.focus = "details";
-    button.className = "w-4 cursor-pointer text-awic-fg-muted hover:text-awic-fg";
+    button.className = "w-5 cursor-pointer rounded text-center text-awic-fg-muted hover:bg-awic-bg hover:text-awic-fg";
     button.textContent = open ? "▾" : "▸";
     button.setAttribute("aria-expanded", String(open));
     button.setAttribute("aria-label", `Details of ${this.positionOf(row)}`);
@@ -440,7 +484,7 @@ class UsbTreeModule extends AwicModule {
 
   /** The opened part of a row: what else is known, and the port's settings. */
   private renderDetails(row: PortRow): HTMLElement {
-    const panel = this.div("mt-2 ml-7 grid gap-3 rounded-md border border-awic-border bg-awic-bg-raised p-3 text-xs");
+    const panel = this.div("mt-2 grid gap-3 rounded-md border border-awic-border bg-awic-bg p-3 text-xs");
     const list = document.createElement("dl");
     list.className = "grid grid-cols-[auto_1fr] gap-x-4 gap-y-1";
     const add = (name: string, lines: readonly string[]): void => {
@@ -472,7 +516,7 @@ class UsbTreeModule extends AwicModule {
     input.type = "text";
     input.maxLength = 80;
     input.dataset.focus = "label";
-    input.className = "w-56 rounded-md border border-awic-border bg-awic-bg px-2 py-1";
+    input.className = "w-56 rounded-md border border-awic-border bg-awic-bg-raised px-2 py-1";
     input.placeholder = "e.g. Sensor board";
     input.value = this.drafts.get(row.key) ?? row.label ?? "";
     input.addEventListener("input", () => this.drafts.set(row.key, input.value));
@@ -526,7 +570,7 @@ class UsbTreeModule extends AwicModule {
     wrapper.append(this.span("text-awic-fg-muted", "Power switching"));
 
     const segmented = document.createElement("span");
-    segmented.className = "inline-flex divide-x divide-awic-border overflow-hidden rounded-full border border-awic-border";
+    segmented.className = SEGMENT_TRACK;
 
     const options: Array<{ choice: LockChoice; label: string }> = [
       { choice: "automatic", label: "Automatic" },
@@ -537,12 +581,13 @@ class UsbTreeModule extends AwicModule {
       const button = document.createElement("button");
       button.type = "button";
       const active = choice === view.choice;
-      button.className = `${LOCK_BTN_BASE} ${active ? LOCK_BTN_ACTIVE : LOCK_BTN_INACTIVE}`;
+      setSegment(button, active, "small");
       button.textContent = label;
       button.dataset.focus = `lock-${choice}`;
-      button.setAttribute("aria-pressed", String(active));
-      button.disabled = view.pending || active;
-      button.addEventListener("click", () => this.handleLock(row, hub, port, choice));
+      // The chosen one is not disabled, which would grey it out as if it did
+      // not apply; clicking it changes nothing.
+      button.disabled = view.pending;
+      if (!active) button.addEventListener("click", () => this.handleLock(row, hub, port, choice));
       segmented.appendChild(button);
     }
     wrapper.appendChild(segmented);

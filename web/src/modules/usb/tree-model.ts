@@ -363,3 +363,33 @@ export class UsbTreeModel {
     return this.rows.size;
   }
 }
+
+/** The connecting lines in front of a row. */
+export interface TreeLines {
+  /** Per level above the row's own: whether that branch goes on below this row. */
+  readonly through: readonly boolean[];
+  /** The last row of its branch: the line ends here. */
+  readonly last: boolean;
+  /** Rows hang off this one. */
+  readonly parent: boolean;
+}
+
+/** The lines for every row of a depth-first list, in order. */
+export function treeLines(depths: readonly number[]): TreeLines[] {
+  const lines: TreeLines[] = [];
+  // Read from the end: `open[d]` is whether another row at depth d follows
+  // before the list returns to a shallower one.
+  let open: boolean[] = [];
+  for (let i = depths.length - 1; i >= 0; i--) {
+    const depth = depths[i]!;
+    lines.push({
+      through: Array.from({ length: Math.max(0, depth - 1) }, (_, level) => open[level + 1] ?? false),
+      last: !(open[depth] ?? false),
+      parent: (depths[i + 1] ?? 0) > depth,
+    });
+    open = open.slice(0, depth);
+    for (let level = 0; level < depth; level++) open[level] ??= false;
+    open[depth] = true;
+  }
+  return lines.reverse();
+}

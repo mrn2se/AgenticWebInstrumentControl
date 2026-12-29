@@ -14,15 +14,75 @@ function ann(over: Partial<DecodedAnnotation>): DecodedAnnotation {
 }
 
 describe("decodedFrameRows", () => {
-  it("keeps only level-0 (frame) annotations", () => {
-    const anns = [
-      ann({ level: 0, text: "S" }),
-      ann({ level: 1, text: "0x50 W" }),
-      ann({ level: 2, text: "A" }),
-      ann({ level: 0, text: "P" }),
-    ];
+  type Kind = DecodedAnnotation["kind"];
+  /** Annotations 10 samples long, one every 20 samples, unless placed. */
+  const seq = (...items: [number, Kind, string, number?][]): DecodedAnnotation[] =>
+    items.map(([level, kind, text, at], i) => ({
+      level,
+      kind,
+      text,
+      start_sample: at ?? i * 20,
+      end_sample: (at ?? i * 20) + 10,
+    }));
+  const labels = (anns: readonly DecodedAnnotation[]) => decodedFrameRows(anns, 1_000_000).map((r) => r.label);
+  const start: [number, Kind, string] = [0, { kind: "start" }, "S"];
+  const stop: [number, Kind, string] = [0, { kind: "stop" }, "P"];
+  const ack: [number, Kind, string] = [2, { kind: "ack" }, "A"];
+  const nack: [number, Kind, string] = [2, { kind: "nack" }, "N"];
+  const address = (read: boolean): [number, Kind, string] => [
+    1,
+    { kind: "address", address: 0x50, read },
+    read ? "0x50 R" : "0x50 W",
+  ];
+  const data = (value: number): [number, Kind, string] => [1, { kind: "data", value }, `0x${value.toString(16)}`];
+  const word = (mosi: number | null, miso: number | null, at?: number): [number, Kind, string, number?] => [
+    1,
+    { kind: "word", mosi, miso },
+    "word",
+    at,
+  ];
+
+  it("lists an I2C transaction with its address and bytes, not S and P", () => {
+    const anns = seq(start, address(false), ack, data(0), ack, data(0xa5), ack, stop);
     const rows = decodedFrameRows(anns, 1_000_000);
-    expect(rows.map((r) => r.label)).toEqual(["S", "P"]);
+    expect(rows.map((r) => r.label)).toEqual(["0x50 W: 00 A5"]);
+    expect(rows[0]!.durationSeconds).toBeCloseTo(150e-6);
+    expect([rows[0]!.startSample, rows[0]!.endSample]).toEqual([0, 150]);
+  });
+
+  it("splits at a repeated START and takes the NACK that ends a read as normal", () => {
+    const sr: [number, Kind, string] = [0, { kind: "repeated_start" }, "Sr"];
+    expect(labels(seq(start, address(false), ack, data(0x10), ack, sr, address(true), ack, data(0x7f), nack, stop))).toEqual(
+      ["0x50 W: 10", "Sr 0x50 R: 7F"],
+    );
+  });
+
+  it("names a NACK by what was not acknowledged", () => {
+    expect(labels(seq(start, address(false), nack, stop))).toEqual(["0x50 W · NACK"]);
+    expect(labels(seq(start, address(false), ack, data(1), nack, data(2), nack, stop))).toEqual([
+      "0x50 W: 01 02 · NACK at byte 1",
+    ]);
+  });
+
+  it("lists an SPI transfer per chip select with both data lines", () => {
+    const cs = (active: boolean): [number, Kind, string] => [0, { kind: "chip_select", active }, "CS"];
+    expect(labels(seq(cs(true), word(0x9f, null), word(1, null), cs(false)))).toEqual(["MOSI 9F 01"]);
+    expect(labels(seq(cs(true), word(0x9f, 0), word(0, 0xef), cs(false)))).toEqual(["MOSI 9F 00 · MISO 00 EF"]);
+    expect(labels(seq(cs(true), word(0xabc, null), word(1, null), cs(false)))).toEqual(["MOSI 0ABC 0001"]);
+  });
+
+  it("splits SPI words without a chip select at a pause", () => {
+    expect(labels(seq(word(1, null, 0), word(2, null, 12), word(3, null, 500)))).toEqual(["MOSI 01 02", "MOSI 03"]);
+  });
+
+  it("cuts a long transaction and says how long it was", () => {
+    const many = Array.from({ length: 100 }, () => data(0xff));
+    const [label] = labels(seq(start, address(false), ...many, stop));
+    expect(label).toMatch(/FF … \(100 in all\)$/);
+  });
+
+  it("keeps a frame whose fields and bits follow it as one row", () => {
+    expect(labels(seq([0, { kind: "data", value: 0x41 }, "0x41"], [2, { kind: "start" }, "bit"]))[0]).toBe("0x41");
   });
 
   it("converts sample indices to seconds using the given rate", () => {
@@ -45,7 +105,7 @@ describe("decodedFrameRows", () => {
 
 describe("formatDecodedFrameTimestamp", () => {
   it("formats using the shared SI-duration formatter", () => {
-    const row = { index: 0, tSeconds: 0.5, label: "x", startSample: 0, endSample: 1 };
+    const row = { index: 0, tSeconds: 0.5, durationSeconds: 0, label: "x", startSample: 0, endSample: 1 };
     expect(formatDecodedFrameTimestamp(row)).toMatch(/500\.000 ms|0\.500 s/);
   });
 });
@@ -56,6 +116,13 @@ describe("annotationLaneFor", () => {
     const lane = annotationLaneFor(5, anns, 1_000_000);
     expect(lane.channel).toBe(5);
     expect(lane.boxes).toEqual([{ t0: 0.0001, t1: 0.0002, level: 1, label: "0x41" }]);
+  });
+
+  it("labels an SPI word with its values alone", () => {
+    const label = (mosi: number | null, miso: number | null) =>
+      annotationLaneFor(0, [ann({ level: 1, kind: { kind: "word", mosi, miso }, text: "MOSI=0x9F MISO=--" })], 1).boxes[0]!.label;
+    expect(label(0x9f, null)).toBe("9F");
+    expect(label(1, 0xef)).toBe("01/EF");
   });
 
   it("produces an empty lane for no annotations", () => {

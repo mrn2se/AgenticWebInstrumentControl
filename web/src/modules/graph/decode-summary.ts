@@ -7,8 +7,8 @@ import { autoRateOptionId } from "../decoder-form";
  * bit rate it ran at, how many frames and errors, and the data bytes as text
  * or a hex dump - a UART burst read as `Hello\n`, not as 6 rows of `0x48`.
  *
- * Built from the frame-level (level 0) annotations alone, so it needs nothing
- * from the server beyond what a decode already returns. Pure, no DOM.
+ * Built from the annotations alone, so it needs nothing from the server beyond
+ * what a decode already returns. Pure, no DOM.
  */
 
 /** One unit of the data stream: a byte (or a 5-9 bit word), or a frame that carried none because it was broken. */
@@ -100,8 +100,30 @@ export function summarizeDecode(annotations: readonly DecodedAnnotation[], rateH
   };
 }
 
-/** `9600 baud (detected) · 42 bytes in 43.75 ms · 1 framing error`. */
-export function summaryLine(decoder: DecoderId, summary: DecodeSummary, rate: DecodeRate | null): string {
+/** Decoders whose unit is a transaction of several annotations (`decodedFrameRows`), not one frame. */
+function hasTransactions(decoder: DecoderId): boolean {
+  return decoder === "i2c" || decoder === "spi" || decoder === "one_wire";
+}
+
+/**
+ * `9600 baud (detected) · 42 bytes in 43.75 ms · 1 framing error`, or
+ * `6 transactions in 12 ms` for a bus: `rows` is what the list shows, since
+ * the frame level of an I²C decode is its STARTs and STOPs.
+ */
+export function summaryLine(
+  decoder: DecoderId,
+  summary: DecodeSummary,
+  rate: DecodeRate | null,
+  rows: readonly { readonly startSample: number; readonly endSample: number }[] = [],
+  rateHz = 0,
+): string {
+  if (hasTransactions(decoder)) {
+    const count = plural(rows.length, "transaction");
+    const first = rows[0];
+    const last = rows[rows.length - 1];
+    if (!first || !last || !(rateHz > 0)) return count;
+    return `${count} in ${formatSiDuration((last.endSample - first.startSample) / rateHz)}`;
+  }
   const parts: string[] = [];
   if (rate) parts.push(`${rate.value} ${decoder === "can" ? "bit/s" : "baud"}${rate.detected ? " (detected)" : ""}`);
   const count = summary.bytes > 0 ? plural(summary.bytes, "byte") : plural(summary.frames, "frame");

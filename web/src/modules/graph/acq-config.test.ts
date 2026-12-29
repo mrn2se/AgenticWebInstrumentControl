@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildAcqConfig, triggerSampleIndex } from "./acq-config";
+import { buildAcqConfig, triggerSampleIndex, defaultCaptureMs, samplesForCapture } from "./acq-config";
 
 describe("buildAcqConfig", () => {
   it("omits the trigger when disabled", () => {
@@ -44,5 +44,23 @@ describe("buildAcqConfig ranges", () => {
 
   it("omits ranges entirely for digital devices", () => {
     expect("ranges_v" in buildAcqConfig(base)).toBe(false);
+  });
+});
+
+describe("samplesForCapture", () => {
+  it("turns a capture time into samples at the chosen rate", () => {
+    expect(samplesForCapture(200, 16_000_000, 200)).toBe(3_200_000);
+    expect(samplesForCapture(0.064, 16_000_000, 200)).toBe(1024);
+  });
+
+  it("uses the default for an empty or impossible time, and never asks for no samples", () => {
+    expect(samplesForCapture(0, 20_000, 200)).toBe(4000);
+    expect(samplesForCapture(-5, 20_000, 200)).toBe(4000);
+    expect(samplesForCapture(Number.NaN, 20_000, 10)).toBe(200);
+    expect(samplesForCapture(0.001, 20_000, 200)).toBe(1);
+  });
+
+  it("captures less time on a scope than on an analyzer", () => {
+    expect(defaultCaptureMs(true)).toBeLessThan(defaultCaptureMs(false));
   });
 });

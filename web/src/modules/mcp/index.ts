@@ -1,3 +1,4 @@
+import { SEGMENT_TRACK, segmentClass } from "../../shell/controls";
 import { AwicModule } from "../../shell/module";
 import { registerModule } from "../../shell/registry";
 import type { McpLogEntry, McpLoggingState, McpSessionInfo, McpStatusResult } from "../../proto/types";
@@ -23,9 +24,6 @@ const HEADING = "text-xs font-semibold uppercase tracking-wide text-awic-fg-mute
 const BUTTON = "rounded-md border border-awic-border bg-awic-bg-raised px-2 py-0.5 text-xs font-medium hover:bg-awic-bg cursor-pointer";
 const INPUT = "rounded border border-awic-border bg-awic-bg px-1.5 py-0.5 text-sm text-awic-fg";
 const PRE = "m-0 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded border border-awic-border bg-awic-bg p-2 font-mono text-xs";
-const SNIPPET_TAB = "rounded-md border px-2 py-0.5 text-xs cursor-pointer";
-const SNIPPET_TAB_ACTIVE = "border-awic-accent bg-awic-accent text-awic-accent-fg";
-const SNIPPET_TAB_INACTIVE = "border-awic-border bg-awic-bg-raised";
 const BADGE = "rounded px-1.5 py-px text-[11px] font-semibold";
 const BADGE_OK = "bg-awic-ok-bg text-awic-ok";
 const BADGE_ERR = "bg-awic-danger-bg text-awic-danger";
@@ -152,7 +150,7 @@ class McpModule extends AwicModule {
           <p id="mcp-server" class="m-0 text-xs text-awic-fg-muted"></p>
           <p id="mcp-auth" class="m-0 text-xs"></p>
           <p id="mcp-reach" hidden class="m-0 rounded bg-awic-warn-bg px-2 py-1 text-xs text-awic-warn"></p>
-          <div id="snippet-tabs" class="mt-1 flex flex-wrap gap-1"></div>
+          <div id="snippet-tabs" class="${SEGMENT_TRACK} mt-1 max-w-full flex-wrap self-start" role="group" aria-label="Client"></div>
           <p id="snippet-where" class="m-0 text-xs text-awic-fg-muted"></p>
           <div class="relative">
             <pre id="snippet" class="${PRE}"></pre>
@@ -414,10 +412,11 @@ class McpModule extends AwicModule {
       ...this.snippets.map((snippet) => {
         const button = el(
           "button",
-          `${SNIPPET_TAB} ${snippet.id === this.activeSnippet ? SNIPPET_TAB_ACTIVE : SNIPPET_TAB_INACTIVE}`,
+          segmentClass(snippet.id === this.activeSnippet, "small"),
           snippet.label,
         );
         button.type = "button";
+        button.setAttribute("aria-pressed", String(snippet.id === this.activeSnippet));
         button.addEventListener("click", () => {
           this.activeSnippet = snippet.id;
           this.renderConnection();

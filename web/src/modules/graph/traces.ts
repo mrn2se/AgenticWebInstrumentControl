@@ -219,6 +219,13 @@ export class FrameSpanPlacer {
   }
 }
 
+/** Where a frame that arrived as summaries lies, and how much time each of them stands for; `null` for a full one. */
+export function coarseSpan(frame: DecodedFrame, spanSeconds: number): { t0: number; t1: number; bucketSeconds: number } | null {
+  if (!isDecimated(frame.header.encoding) || frame.header.sampleCount === 0) return null;
+  const t0 = frameStartSeconds(frame);
+  return { t0, t1: t0 + spanSeconds, bucketSeconds: spanSeconds / frame.header.sampleCount };
+}
+
 /** Shortest time between redraws of a capture still arriving. */
 const STREAM_REDRAW_MIN_MS = 100;
 

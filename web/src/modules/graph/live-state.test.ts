@@ -3,6 +3,9 @@ import {
   columnsForWidth,
   debounce,
   followWindowSeconds,
+  frameSpanSeconds,
+  jumpSpanSeconds,
+  rangeCovers,
   initialLiveViewState,
   pauseAtViewport,
   resumeFollowing,
@@ -90,5 +93,32 @@ describe("debounce", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("jumpSpanSeconds", () => {
+  it("keeps the zoom of a paused view, up to the follow window", () => {
+    expect(jumpSpanSeconds(pauseAtViewport(1, 1.001), 0.2)).toBeCloseTo(0.001);
+    expect(jumpSpanSeconds(pauseAtViewport(0, 60), 0.2)).toBe(0.2);
+    expect(jumpSpanSeconds(resumeFollowing(), 0.2)).toBe(0.2);
+  });
+});
+
+describe("rangeCovers", () => {
+  it("is true only when nothing sticks out", () => {
+    const outer = { t0: 1, t1: 2 };
+    expect(rangeCovers(outer, { t0: 1, t1: 2 })).toBe(true);
+    expect(rangeCovers(outer, { t0: 1.2, t1: 1.3 })).toBe(true);
+    expect(rangeCovers(outer, { t0: 0.9, t1: 1.3 })).toBe(false);
+    expect(rangeCovers(outer, { t0: 1.2, t1: 2.1 })).toBe(false);
+  });
+});
+
+describe("frameSpanSeconds", () => {
+  it("zooms so that the frame is whole and readable, and otherwise leaves the zoom", () => {
+    expect(frameSpanSeconds(0.001, 1)).toBeCloseTo(0.004);
+    expect(frameSpanSeconds(0.001, 0.0001)).toBeCloseTo(0.00125);
+    expect(frameSpanSeconds(0.001, 0.002)).toBe(0.002);
+    expect(frameSpanSeconds(0, 0.2)).toBe(0.2);
   });
 });

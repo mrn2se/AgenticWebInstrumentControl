@@ -1,3 +1,6 @@
+import { PLOTLY_MARGIN } from "../../render/plotly-mapping";
+import { CoverageOverlay } from "./coverage-overlay";
+import { captureLimits, coverage, detailExhausted, type CoarseSpan } from "./view-coverage";
 import { AwicModule } from "../../shell/module";
 import { registerModule } from "../../shell/registry";
 import { Popover } from "../../shell/popover";
@@ -22,15 +25,16 @@ import {
   type RendererId,
   type WaveformRenderer,
 } from "../../render/index";
-import type { TriggerMarker } from "../../render/types";
+import type { TimeRange, TriggerMarker } from "../../render/types";
 import { readThemeColors } from "../../render/plotly-theme";
 import { type ChannelControl, type DeviceControlSchema, buildControlSchema, controlsFingerprint, isAnalogControl, isDigitalControl } from "./capabilities";
 import { chooseSelection } from "./device-selection";
-import { buildAcqConfig, triggerSampleIndex, type TriggerFormState } from "./acq-config";
+import { buildAcqConfig, defaultCaptureMs, samplesForCapture, triggerSampleIndex, type TriggerFormState } from "./acq-config";
 import {
   type AcquisitionUiState,
   applyAcqStateEvent,
   applyStopped,
+  applyStarting,
   applyStreamStarted,
   initialAcquisitionState,
 } from "./acquisition";
@@ -43,7 +47,7 @@ import {
 } from "./device-activity";
 import { collisionNote, deviceDisplayLabel } from "./device-label";
 import { buildLayout, controlFromRecChannel, type AnalogChannelSettings } from "./panel-layout";
-import { FrameSpanPlacer, frameToTraces, type PlacedFrame, streamRedrawDelayMs, TraceAccumulator, type TraceContext } from "./traces";
+import { coarseSpan, FrameSpanPlacer, frameToTraces, type PlacedFrame, streamRedrawDelayMs, TraceAccumulator, type TraceContext } from "./traces";
 import { identityCalibration } from "./scale";
 import { cursorReadout } from "./cursors";
 import { formatSampleRate, formatSiDuration, formatSiFrequency } from "../../format";
@@ -64,6 +68,9 @@ import {
   columnsForWidth,
   debounce,
   followWindowSeconds,
+  frameSpanSeconds,
+  jumpSpanSeconds,
+  rangeCovers,
   initialLiveViewState,
   pauseAtViewport,
   resumeFollowing,
@@ -91,7 +98,8 @@ import {
   initialOptionInputs,
   type RawOptionValue,
 } from "../decoder-form";
-import { annotationLaneFor, decodedFrameRows, formatDecodedFrameTimestamp } from "./decoded-frames";
+import { annotationLaneFor, type DecodedFrameRow, decodedFrameRows, formatDecodedFrameTimestamp } from "./decoded-frames";
+import { SEGMENT_TRACK, segmentClass, setSegment } from "../../shell/controls";
 import { imageUnavailableReason, imageViewUrl, isSingleChannel, type ImageKind } from "./image-view";
 
 const TAG = "awic-module-graph";
@@ -103,11 +111,12 @@ const TAG = "awic-module-graph";
 const BUTTON_BASE = "rounded-md border px-2.5 py-1 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-60";
 const BUTTON_NEUTRAL = "border-awic-border bg-awic-bg-raised hover:bg-awic-bg";
 const BUTTON_PRIMARY = "border-awic-accent bg-awic-accent text-awic-accent-fg hover:bg-awic-accent";
-const BUTTON_ACTIVE = "border-awic-accent bg-awic-accent text-awic-accent-fg";
 const SELECT = "rounded border border-awic-border bg-awic-bg px-1.5 py-0.5 text-sm text-awic-fg";
 const NUMBER_INPUT = "w-24 rounded border border-awic-border bg-awic-bg px-1.5 py-0.5 text-sm text-awic-fg";
 const LABEL = "flex items-center gap-1.5 text-sm text-awic-fg-muted";
 const HINT = "text-xs text-awic-fg-muted";
+/** Long enough to see the rhythm of a bus or a UART line, not just one burst of it. */
+const DEFAULT_FOLLOW_WINDOW_S = 0.2;
 const POPOVER_PANEL =
   "absolute left-0 top-full z-10 mt-1 flex min-w-[16rem] flex-col gap-2 rounded-lg border border-awic-border bg-awic-bg-raised p-3 shadow-lg";
 const POPOVER_ROW = "flex flex-wrap items-center gap-2 text-sm";
@@ -166,6 +175,21 @@ class GraphModule extends AwicModule {
   private recStatusEl!: HTMLElement;
   private gapBannerEl!: HTMLElement;
   private plotHintEl!: HTMLElement;
+  private coverageOverlay!: CoverageOverlay;
+  /** The range on screen, as last shown in View start/end; `null` on a freshly mounted plot. */
+  private viewRange: TimeRange | null = null;
+  /** What the Live traces on the plot cover. */
+  private liveLoaded: TimeRange | null = null;
+  /** The recording's retained span. */
+  private liveLimits: TimeRange | null = null;
+  /** The Live view changed and its data has not arrived; `liveViewAsked` once the server knows. */
+  private liveViewPending = false;
+  private liveViewAsked = false;
+  /** Fixed ranges asked for and not answered yet. Each gets one frame, in order, so the last one out is the current view's. */
+  private fixedFramesDue = 0;
+  /** What of the Single capture is drawn, and the parts of it that arrived as summaries. */
+  private streamBounds: TimeRange | null = null;
+  private streamCoarse: CoarseSpan[] = [];
 
   private channelsPopoverBtn!: HTMLButtonElement;
   private channelsPopoverPanel!: HTMLElement;
@@ -180,8 +204,9 @@ class GraphModule extends AwicModule {
 
   private channelsEl!: HTMLElement;
   private rateSelectEl!: HTMLSelectElement;
-  private samplesRowEl!: HTMLElement;
-  private samplesInputEl!: HTMLInputElement;
+  private captureRowEl!: HTMLElement;
+  private captureMsEl!: HTMLInputElement;
+  private captureSamplesEl!: HTMLElement;
   private liveWindowRowEl!: HTMLElement;
   private liveWindowInputEl!: HTMLInputElement;
   private triggerEnabledEl!: HTMLInputElement;
@@ -337,6 +362,11 @@ class GraphModule extends AwicModule {
   private decodeDumpMode: "text" | "hex" = "text";
   /** The sample rate of the last decode, so switching Text/Hex can redraw it. */
   private decodeSampleRateHz = 1;
+  private decodeNoteEl!: HTMLElement;
+  /** A decode has been run on what is on screen, so an empty list means "nothing found". */
+  private decodeRan = false;
+  /** Live mode: the recording range the list on screen covers completely; `null` when it was cut short. */
+  private decodedRange: { readonly t0: number; readonly t1: number } | null = null;
   private decodeSummaryEl!: HTMLElement;
   private decodeSummaryLineEl!: HTMLElement;
   private decodeDumpControlsEl!: HTMLElement;
@@ -359,9 +389,9 @@ class GraphModule extends AwicModule {
              re-flow when it does. -->
         <span id="device-note" class="invisible flex-none cursor-help text-sm text-awic-fg-muted" aria-hidden="true">ⓘ</span>
 
-        <div class="flex gap-1" role="group" aria-label="Mode">
-          <button id="mode-single" type="button" class="${BUTTON_BASE} ${BUTTON_ACTIVE}">Single</button>
-          <button id="mode-live" type="button" class="${BUTTON_BASE} ${BUTTON_NEUTRAL}">Live</button>
+        <div class="${SEGMENT_TRACK}" role="group" aria-label="Mode">
+          <button id="mode-single" type="button" aria-pressed="true" class="${segmentClass(true)}">Single</button>
+          <button id="mode-live" type="button" aria-pressed="false" class="${segmentClass(false)}">Live</button>
         </div>
 
         <button id="start" type="button" class="${BUTTON_BASE} ${BUTTON_PRIMARY}">Start</button>
@@ -424,11 +454,12 @@ class GraphModule extends AwicModule {
             <div class="${POPOVER_ROW}">
               <label class="${LABEL}">Sample rate <select id="rate" class="${SELECT}"></select></label>
             </div>
-            <div id="samples-row" class="${POPOVER_ROW}">
-              <label class="${LABEL}">Samples <input id="samples" type="number" min="1" step="1" value="1024" class="${NUMBER_INPUT}" /></label>
+            <div id="capture-row" class="${POPOVER_ROW}">
+              <label class="${LABEL}">Capture time (ms) <input id="capture-ms" type="number" min="0.001" step="any" class="${NUMBER_INPUT}" /></label>
+              <span id="capture-samples" class="${HINT}"></span>
             </div>
             <div id="live-window-row" hidden class="${POPOVER_ROW}">
-              <label class="${LABEL}">Follow window (s) <input id="live-window" type="number" min="0.001" step="0.01" value="0.02" class="${NUMBER_INPUT}" /></label>
+              <label class="${LABEL}">Follow window (s) <input id="live-window" type="number" min="0.001" step="any" value="${DEFAULT_FOLLOW_WINDOW_S}" class="${NUMBER_INPUT}" /></label>
             </div>
           </div>
         </div>
@@ -468,6 +499,7 @@ class GraphModule extends AwicModule {
         <div class="relative min-h-0 min-w-0 flex-1">
           <div id="plot" class="plot absolute inset-0 overflow-hidden bg-awic-bg [&>*]:h-full [&>*]:w-full"></div>
           <p id="plot-hint" class="pointer-events-none absolute inset-0 m-0 flex items-center justify-center p-6 text-center text-sm text-awic-fg-muted"></p>
+          <div id="plot-coverage" aria-hidden="true" class="pointer-events-none absolute inset-0 overflow-hidden"></div>
           <div id="gap-banner" class="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 rounded-md bg-awic-danger-bg px-2 py-1 text-xs text-awic-danger empty:hidden"></div>
         </div>
         <!-- Beside the plot on a wide window; below ${SIDE_PANEL_DRAWER_PX}px it
@@ -533,11 +565,14 @@ class GraphModule extends AwicModule {
               <div id="decode-options" class="mb-2 flex flex-col gap-1"></div>
               <button id="decode-apply" type="button" class="${BUTTON_BASE} ${BUTTON_NEUTRAL}">Decode</button>
               <p id="decode-error" class="mt-2 text-xs text-awic-danger empty:hidden"></p>
+              <p id="decode-note" class="mt-2 text-xs empty:hidden"></p>
               <div id="decode-summary" hidden class="mt-2 flex flex-col gap-1">
                 <p id="decode-summary-line" class="text-xs font-medium"></p>
-                <div id="decode-dump-controls" class="flex items-center gap-1" role="group" aria-label="Data view">
-                  <button data-dump="text" type="button" class="${BUTTON_BASE} ${BUTTON_ACTIVE} text-xs">Text</button>
-                  <button data-dump="hex" type="button" class="${BUTTON_BASE} ${BUTTON_NEUTRAL} text-xs">Hex</button>
+                <div id="decode-dump-controls" class="flex items-center gap-1">
+                  <div class="${SEGMENT_TRACK}" role="group" aria-label="Data view">
+                    <button data-dump="text" type="button" aria-pressed="true" class="${segmentClass(true, "small")}">Text</button>
+                    <button data-dump="hex" type="button" aria-pressed="false" class="${segmentClass(false, "small")}">Hex</button>
+                  </div>
                   <button id="decode-copy" type="button" class="${BUTTON_BASE} ${BUTTON_NEUTRAL} ml-auto text-xs">Copy</button>
                 </div>
                 <pre id="decode-dump" class="max-h-48 overflow-auto rounded border border-awic-border bg-awic-bg p-2 font-mono text-xs"></pre>
@@ -568,6 +603,7 @@ class GraphModule extends AwicModule {
     this.recStatusEl = this.requireEl("#rec-status");
     this.gapBannerEl = this.requireEl("#gap-banner");
     this.plotHintEl = this.requireEl("#plot-hint");
+    this.coverageOverlay = new CoverageOverlay(this.requireEl("#plot-coverage"));
 
     this.channelsPopoverBtn = this.requireEl("#popover-channels-btn");
     this.channelsPopoverPanel = this.requireEl("#popover-channels-panel");
@@ -580,8 +616,9 @@ class GraphModule extends AwicModule {
 
     this.channelsEl = this.requireEl("#channels");
     this.rateSelectEl = this.requireEl("#rate");
-    this.samplesRowEl = this.requireEl("#samples-row");
-    this.samplesInputEl = this.requireEl("#samples");
+    this.captureRowEl = this.requireEl("#capture-row");
+    this.captureMsEl = this.requireEl("#capture-ms");
+    this.captureSamplesEl = this.requireEl("#capture-samples");
     this.liveWindowRowEl = this.requireEl("#live-window-row");
     this.liveWindowInputEl = this.requireEl("#live-window");
     this.triggerEnabledEl = this.requireEl("#trigger-enabled");
@@ -616,6 +653,7 @@ class GraphModule extends AwicModule {
     this.decodeApplyEl = this.requireEl("#decode-apply");
     this.decodeErrorEl = this.requireEl("#decode-error");
     this.decodeFramesEl = this.requireEl("#decode-frames");
+    this.decodeNoteEl = this.requireEl("#decode-note");
     this.decodeSummaryEl = this.requireEl("#decode-summary");
     this.decodeSummaryLineEl = this.requireEl("#decode-summary-line");
     this.decodeDumpControlsEl = this.requireEl("#decode-dump-controls");
@@ -685,6 +723,8 @@ class GraphModule extends AwicModule {
           this.streamTraces = new TraceAccumulator();
           this.streamPlacer = new FrameSpanPlacer(this.streamRateHz());
           this.streamTracesFor = frame.header.streamId;
+          this.streamBounds = null;
+          this.streamCoarse = [];
           this.streamViewFollows = true;
           this.streamDrawn = false;
           this.streamRedrawMs = 0;
@@ -697,6 +737,7 @@ class GraphModule extends AwicModule {
       this.ctx.ws.viewFrames.on((frame) => {
         const renderer = this.renderer;
         if (this.mode !== "live" || frame.header.viewId !== this.liveViewId || !renderer) return;
+        if (!frame.header.flags.follow) this.fixedFramesDue = Math.max(0, this.fixedFramesDue - 1);
         // Frames still in flight for the view the user just left: a follow
         // frame after a zoom or pan, or a fixed-range one after Follow. Drawn,
         // they replaced the traces with data outside the new view and the
@@ -709,12 +750,17 @@ class GraphModule extends AwicModule {
         if (frame.header.flags.follow !== this.liveViewState.following) {
           if (performance.now() - this.liveViewChangedAt < LIVE_VIEW_CHANGE_GRACE_MS) return;
           this.liveViewChangedAt = performance.now();
+          this.fixedFramesDue = 0;
           this.recStatusEl.textContent = "view change not applied yet — sending it again";
           this.recStatusEl.title = this.recStatusEl.textContent;
           this.flushViewUpdate();
         }
         const traces = viewFrameToTraces(frame, { rateHz: this.liveRateHz, channels: this.liveChannels });
         renderer.setTraces({ traces });
+        const loaded = tracesTimeBounds(traces);
+        this.liveLoaded = loaded;
+        // An answer to a view the user has since changed again is not the last word.
+        if (this.liveViewAsked && (this.liveViewState.following || this.fixedFramesDue === 0)) this.liveViewPending = false;
         this.liveFrameCount += 1;
         this.dataset.liveFrames = String(this.liveFrameCount);
         this.markPlotHasData();
@@ -728,15 +774,16 @@ class GraphModule extends AwicModule {
         // just built, not the header (see `tracesTimeBounds`'s doc comment):
         // a digital-runs frame's `item_count` counts runs, not samples.
         if (this.liveViewState.following) {
-          const bounds = tracesTimeBounds(traces);
-          if (bounds) {
-            renderer.setViewport(bounds.t0, bounds.t1);
-            if (bounds.t1 > this.liveFrameHeadSeconds) {
-              this.liveFrameHeadSeconds = bounds.t1;
+          if (loaded) {
+            renderer.setViewport(loaded.t0, loaded.t1);
+            this.showViewRange(loaded.t0, loaded.t1);
+            if (loaded.t1 > this.liveFrameHeadSeconds) {
+              this.liveFrameHeadSeconds = loaded.t1;
               this.renderTimeLimits();
             }
           }
         }
+        this.renderCoverage();
       }),
     );
     // The plot follows the app's theme (SPEC §11.1): CSS handles every other
@@ -751,6 +798,7 @@ class GraphModule extends AwicModule {
     this.plotResizeObserver.observe(this.plotEl);
     if (this.liveRecId !== null) this.startLiveListPolling();
     this.mountRenderer();
+    this.restorePlot();
     // `decode.list` is static (no server state to go stale), but the very
     // first `activate()` can race a socket that is still `CONNECTING` — a
     // `send()` right then throws synchronously and this fetch would
@@ -873,11 +921,14 @@ class GraphModule extends AwicModule {
     );
     this.renderChannelControls();
     this.renderRateOptions();
+    this.captureMsEl.value = String(this.defaultCaptureMs());
     this.renderTriggerChannelOptions();
     this.mountRenderer();
     this.resetDecodeResults();
     this.renderDecodeRoles();
     this.refreshImageControls();
+    // Another device may be free, or held by a recording, right now.
+    this.renderAcqStatus();
   }
 
   private renderChannelControls(): void {
@@ -1002,11 +1053,15 @@ class GraphModule extends AwicModule {
   }
 
   private currentSamples(): number {
-    return Number(this.samplesInputEl.value) || 1024;
+    return samplesForCapture(Number(this.captureMsEl.value), this.currentRateHz(), this.defaultCaptureMs());
+  }
+
+  private defaultCaptureMs(): number {
+    return defaultCaptureMs(this.schema.channels.some(isAnalogControl));
   }
 
   private currentFollowWindowSeconds(): number {
-    return Number(this.liveWindowInputEl.value) || 0.02;
+    return Number(this.liveWindowInputEl.value) || DEFAULT_FOLLOW_WINDOW_S;
   }
 
   // ---------------------------------------------------------------------
@@ -1016,15 +1071,15 @@ class GraphModule extends AwicModule {
   private setMode(mode: GraphMode): void {
     if (this.mode === mode) return;
     this.mode = mode;
-    this.modeSingleEl.className = `${BUTTON_BASE} ${mode === "single" ? BUTTON_ACTIVE : BUTTON_NEUTRAL}`;
-    this.modeLiveEl.className = `${BUTTON_BASE} ${mode === "live" ? BUTTON_ACTIVE : BUTTON_NEUTRAL}`;
+    setSegment(this.modeSingleEl, mode === "single");
+    setSegment(this.modeLiveEl, mode === "live");
     // Trigger only applies to a finite, triggered Single capture (SPEC §5.5's
     // table). Disabled rather than hidden, like Follow and Snapshot, so the
     // toolbar keeps its shape across modes.
     this.triggerPopoverBtn.disabled = mode === "live";
     this.triggerPopoverBtn.title = mode === "live" ? "Trigger applies to Single captures" : "";
     if (mode === "live") this.triggerPopover?.close();
-    this.samplesRowEl.hidden = mode === "live";
+    this.captureRowEl.hidden = mode === "live";
     this.liveWindowRowEl.hidden = mode !== "live";
     this.snapshotSectionEl.hidden = mode !== "live";
     // "not recording" means nothing in Single mode.
@@ -1042,7 +1097,26 @@ class GraphModule extends AwicModule {
     this.mountRenderer();
     this.resetDecodeResults();
     this.renderDecodeRoles();
-    if (mode === "single") this.showStreamTraces();
+    this.restorePlot();
+  }
+
+  /**
+   * Puts a freshly mounted plot's own data back: the capture in Single, the
+   * recording in Live. A mount starts empty, and a stopped recording sends
+   * nothing by itself, so it used to look lost after a visit to Single.
+   */
+  private restorePlot(): void {
+    if (this.mode === "single") {
+      this.showStreamTraces();
+      return;
+    }
+    if (this.liveViewId === null) return;
+    const { following, t0, t1 } = this.liveViewState;
+    if (!following && t0 !== null && t1 !== null) {
+      this.renderer?.setViewport(t0, t1);
+      this.showViewRange(t0, t1);
+    }
+    this.flushViewUpdate();
   }
 
   /** Back in Single: the capture this tab has been collecting, in place of what Live left on the plot. */
@@ -1055,7 +1129,11 @@ class GraphModule extends AwicModule {
     this.streamDrawn = true;
     this.streamViewFollows = true;
     const bounds = tracesTimeBounds(traces);
-    if (bounds) renderer.setViewport(bounds.t0, bounds.t1);
+    this.streamBounds = bounds;
+    if (bounds) {
+      renderer.setViewport(bounds.t0, bounds.t1);
+      this.showViewRange(bounds.t0, bounds.t1);
+    }
     // The first frame may have arrived while Live was on screen, which skips
     // the first draw that places the trigger marker.
     this.captureTrigger ??= this.triggerMarkerForCapture();
@@ -1110,6 +1188,7 @@ class GraphModule extends AwicModule {
   }
 
   private updateTriggerHint(): void {
+    this.captureSamplesEl.textContent = `${this.currentSamples().toLocaleString("en-US")} samples per channel`;
     if (this.mode === "single") {
       const samples = this.currentSamples();
       this.triggerHintEl.textContent = `Trigger lands at the capture midpoint (sample ${triggerSampleIndex(samples)} of ${samples}).`;
@@ -1145,6 +1224,9 @@ class GraphModule extends AwicModule {
       renderer = this.replaceRenderer(this.rendererId);
     }
     if (!renderer) throw new Error("graph module: renderer was not constructed");
+    // A mount starts empty; whoever fills it says what is on screen.
+    this.viewRange = null;
+    this.liveLoaded = null;
     const layout = this.currentLayout();
     try {
       renderer.mount(this.plotEl, layout);
@@ -1208,8 +1290,7 @@ class GraphModule extends AwicModule {
    * view-range inputs truthful, as before M15.
    */
   private onRendererViewportChange(t0: number, t1: number): void {
-    this.viewStartEl.value = String(t0);
-    this.viewEndEl.value = String(t1);
+    this.showViewRange(t0, t1);
     if (this.mode === "single") this.streamViewFollows = false;
     if (this.mode === "live" && this.liveViewId !== null) {
       this.setLiveViewState(pauseAtViewport(t0, t1));
@@ -1220,6 +1301,44 @@ class GraphModule extends AwicModule {
       // once (`decodeActive`), never speculatively on every pan/zoom.
       if (this.decodeActive) this.decodeDebouncer.call(undefined);
     }
+  }
+
+  /**
+   * Puts the range on screen into the View start/end fields. A field being
+   * typed in is left alone: while following, the range moves 30 times a
+   * second.
+   */
+  private showViewRange(t0: number, t1: number): void {
+    for (const [el, t] of [[this.viewStartEl, t0], [this.viewEndEl, t1]] as const) {
+      if (document.activeElement !== el) el.value = String(Number(t.toFixed(9)));
+    }
+    this.viewRange = { t0, t1 };
+    this.renderCoverage();
+  }
+
+  /** Marks what is still loading, where the data ends and how much more there is (`view-coverage.ts`). */
+  private renderCoverage(): void {
+    const live = this.mode === "live";
+    const recording = live ? this.liveRecordings.find((r) => r.rec === this.liveRecId) : undefined;
+    const found = coverage({
+      view: this.viewRange,
+      loaded: live ? this.liveLoaded : this.streamBounds,
+      limits: live ? this.liveLimits : captureLimits(this.streamBounds, this.streamTimebaseSeconds(), this.acqState.state === "running"),
+      following: live && this.liveViewState.following,
+      growing: live ? recording?.state === "recording" : this.acqState.state === "running",
+      dropped: (recording?.first_sample ?? 0) > 0,
+    });
+    const margin = this.renderer?.id === "plotly" ? PLOTLY_MARGIN : { l: 0, r: 0 };
+    this.coverageOverlay.setInsets(margin.l, margin.r);
+    this.coverageOverlay.render({
+      ...found,
+      view: this.viewRange,
+      busy: this.phase === "starting" || (live ? this.liveViewId !== null && this.liveViewPending : this.acqState.state === "running"),
+      note:
+        !live && detailExhausted(this.viewRange, this.streamCoarse, this.plotPixelWidth())
+          ? "Part of this arrived summarized: zooming in shows no more detail"
+          : null,
+    });
   }
 
   /** Re-reads AWIC's current theme colors off the plot's own element and applies them (SPEC §11.1). */
@@ -1248,6 +1367,13 @@ class GraphModule extends AwicModule {
       rangesV: analog ? enabled.map((c) => c.rangeV) : undefined,
     });
     try {
+      // This tab's own Live recording makes way for the capture; it stays
+      // stopped, to go back to. A failure here keeps the capture from starting.
+      const recording = this.liveRecordingOnDevice();
+      if (recording?.state === "recording" && this.isOwnRecording(recording)) {
+        await this.ctx.ws.send("rec.stop", { rec: recording.rec });
+        await this.freezeStoppedLiveView();
+      }
       const configured = await this.ctx.ws.send("acq.configure", { device, cfg });
       this.effective = { cfg: configured.cfg, calibration: configured.calibration };
       // Stream ids restart at 1 with the server, so a capture after a restart
@@ -1255,6 +1381,7 @@ class GraphModule extends AwicModule {
       // capture's frames would be joined onto the old one's.
       this.cancelStreamDraw();
       this.streamTracesFor = null;
+      this.acqState = applyStarting(this.acqState);
       const started = await this.ctx.ws.send("acq.start", { device });
       this.captureInfos.set(started.capture, {
         capture: started.capture,
@@ -1317,7 +1444,11 @@ class GraphModule extends AwicModule {
     const renderer = this.renderer;
     const streamId = this.streamTracesFor;
     if (placed.length === 0 || !renderer || streamId === null) return;
-    for (const { frame, spanSeconds } of placed) this.streamTraces.add(frameToTraces(frame, this.streamTraceContext(spanSeconds)));
+    for (const { frame, spanSeconds } of placed) {
+      this.streamTraces.add(frameToTraces(frame, this.streamTraceContext(spanSeconds)));
+      const coarse = coarseSpan(frame, spanSeconds ?? this.streamTimebaseSeconds());
+      if (coarse) this.streamCoarse.push(coarse);
+    }
     if (this.mode !== "single") return;
     if (!this.streamDrawn) {
       this.streamDrawn = true;
@@ -1332,7 +1463,11 @@ class GraphModule extends AwicModule {
       // view stayed where it was and a capture that arrived in one frame was
       // drawn off screen until a double-click. Fit the new capture here.
       const bounds = tracesTimeBounds(traces);
-      if (bounds) renderer.setViewport(bounds.t0, bounds.t1);
+      this.streamBounds = bounds;
+      if (bounds) {
+        renderer.setViewport(bounds.t0, bounds.t1);
+        this.showViewRange(bounds.t0, bounds.t1);
+      }
       this.captureTrigger = this.triggerMarkerForCapture();
       this.renderTriggerMarker();
       this.renderTimeLimits();
@@ -1393,12 +1528,23 @@ class GraphModule extends AwicModule {
         : undefined;
     if (!summary || !(summary.rate_hz > 0)) {
       renderer.setTimeLimits(null);
+      this.liveLimits = null;
+      this.renderCoverage();
       return;
     }
-    renderer.setTimeLimits({
+    this.liveLimits = {
       t0: summary.first_sample / summary.rate_hz,
       t1: Math.max(headSeconds(summary), this.liveFrameHeadSeconds),
-    });
+    };
+    renderer.setTimeLimits(this.liveLimits);
+    this.renderCoverage();
+    // A paused view that reaches past "now" gets one frame and no more: ask
+    // again as the recording grows into it.
+    const { viewRange: view, liveLoaded: loaded } = this;
+    if (summary.state === "recording" && !this.liveViewState.following && !this.liveViewPending && view && loaded) {
+      const wanted = Math.min(view.t1, this.liveLimits.t1);
+      if (wanted - loaded.t1 > (view.t1 - view.t0) * 0.02) this.flushViewUpdate();
+    }
   }
 
   private markPlotHasData(): void {
@@ -1429,9 +1575,14 @@ class GraphModule extends AwicModule {
     // the rest of the capture would land outside it: widen it as it grows -
     // unless the user has zoomed or panned meanwhile, which a redraw every
     // 100 ms would otherwise undo.
-    if (!this.streamViewFollows) return;
     const bounds = tracesTimeBounds(traces);
-    if (bounds) renderer.setViewport(bounds.t0, bounds.t1);
+    this.streamBounds = bounds;
+    this.renderCoverage();
+    if (!this.streamViewFollows) return;
+    if (bounds) {
+      renderer.setViewport(bounds.t0, bounds.t1);
+      this.showViewRange(bounds.t0, bounds.t1);
+    }
   }
 
   /**
@@ -1446,11 +1597,19 @@ class GraphModule extends AwicModule {
   private liveRecordingOnDevice(): RecordingSummary | null {
     const device = this.selectedDeviceId;
     if (device === null) return null;
-    const watched = this.liveRecordings.find((r) => r.rec === this.liveRecId);
+    // Single is about the selected device only: a recording still running on
+    // another one neither holds it nor is Single's Start's to end.
+    const watched = this.liveRecordings.find(
+      (r) => r.rec === this.liveRecId && (this.mode === "live" || r.device === device),
+    );
     if (watched?.state === "recording") return watched;
     // A stopped recording kept on screen is history: a running one on the
     // device (an agent's) still holds it, and is the one Stop and Start mean.
     return this.liveRecordings.find((r) => r.device === device && r.state === "recording") ?? watched ?? null;
+  }
+
+  private isOwnRecording(recording: RecordingSummary): boolean {
+    return this.liveRecStartedHere && recording.rec === this.liveRecId;
   }
 
   private currentActivity(): DeviceActivity {
@@ -1461,6 +1620,8 @@ class GraphModule extends AwicModule {
       phase: this.phase,
       recording,
       watching: recording !== null && recording.rec === this.liveRecId,
+      own: recording !== null && this.isOwnRecording(recording),
+      captureSeconds: this.effective ? this.streamTimebaseSeconds() : 0,
     });
   }
 
@@ -1472,6 +1633,7 @@ class GraphModule extends AwicModule {
     this.acqStatusEl.dataset.state = activity.kind;
     this.acqStatusEl.className = `truncate text-sm font-medium ${ACQ_STATUS_CLASS[activity.kind] ?? "text-awic-fg-muted"}`;
     this.renderRunStopButtons();
+    this.renderCoverage();
     // A new capture makes the results on screen history: re-mark them.
     if (this.currentImageCapture() !== this.measurementsCurrentCapture) this.renderMeasurements();
   }
@@ -1605,6 +1767,9 @@ class GraphModule extends AwicModule {
       this.liveRateHz = rateHz;
       this.liveChannels = channels;
       this.liveViewState = initialLiveViewState();
+      this.liveViewPending = true;
+      this.liveViewAsked = true; // by `rec.view` below
+      this.fixedFramesDue = 0;
       this.liveSnapshotCapture = null;
       this.renderSnapshotSection();
       this.resetDecodeResults();
@@ -1702,7 +1867,10 @@ class GraphModule extends AwicModule {
     if (range === null) return;
     this.viewportDebouncer.cancel();
     this.setLiveViewState(pauseAtViewport(range.t0, range.t1));
+    // Stopped from Single: the plot shows the capture, not this recording.
+    if (this.mode !== "live") return;
     this.renderer?.setViewport(range.t0, range.t1);
+    this.showViewRange(range.t0, range.t1);
     this.flushViewUpdate();
   }
 
@@ -1784,6 +1952,9 @@ class GraphModule extends AwicModule {
   private setLiveViewState(next: LiveViewState): void {
     if (next.following !== this.liveViewState.following) this.liveViewChangedAt = performance.now();
     this.liveViewState = next;
+    this.liveViewPending = true;
+    this.liveViewAsked = false;
+    this.renderCoverage();
   }
 
   /**
@@ -1792,6 +1963,8 @@ class GraphModule extends AwicModule {
    * it on the status line. The frame filter sends it again.
    */
   private onViewUpdateFailed(): void {
+    this.liveViewPending = false;
+    this.renderCoverage();
     this.recStatusEl.textContent = "could not change the view — retrying";
     this.recStatusEl.title = this.recStatusEl.textContent;
   }
@@ -1801,14 +1974,21 @@ class GraphModule extends AwicModule {
     const view = this.liveViewId;
     if (view === null) return;
     const columns = columnsForWidth(this.plotPixelWidth());
+    this.liveViewPending = true;
+    this.liveViewAsked = true;
+    this.renderCoverage();
     if (this.liveViewState.following) {
       this.ctx.ws
         .send("rec.view.update", { view, follow_s: followWindowSeconds(this.currentFollowWindowSeconds()), columns })
         .catch(() => this.onViewUpdateFailed());
     } else if (this.liveViewState.t0 !== null && this.liveViewState.t1 !== null) {
+      this.fixedFramesDue += 1;
       this.ctx.ws
         .send("rec.view.update", { view, t0_s: this.liveViewState.t0, t1_s: this.liveViewState.t1, columns })
-        .catch(() => this.onViewUpdateFailed());
+        .catch(() => {
+          this.fixedFramesDue = Math.max(0, this.fixedFramesDue - 1);
+          this.onViewUpdateFailed();
+        });
     }
   }
 
@@ -1992,20 +2172,23 @@ class GraphModule extends AwicModule {
   }
 
   /**
-   * A clicked match centers the (paused) view on it, spanning the current
-   * follow window (SPEC §5.5: "clickable timestamps that jump the view").
+   * A clicked match centers the (paused) view on it (SPEC §5.5: "clickable
+   * timestamps that jump the view"), at the zoom the user is at, or at the
+   * follow window if that is narrower: from a view of the whole recording a
+   * jump would otherwise show nothing new.
    * `renderer.setViewport()` runs immediately, before the new range's real
    * data has round-tripped through `rec.view.update` — the same "pan first,
    * data catches up next frame" order the renderer's own drag/zoom already
    * uses — so a click visibly jumps the plot at once rather than appearing
    * to do nothing until the next view frame happens to arrive.
    */
-  private centerViewOn(tSeconds: number): void {
-    const window = followWindowSeconds(this.currentFollowWindowSeconds());
+  private centerViewOn(tSeconds: number, frameSeconds = 0): void {
+    const window = frameSpanSeconds(frameSeconds, jumpSpanSeconds(this.liveViewState, followWindowSeconds(this.currentFollowWindowSeconds())));
     const t0 = tSeconds - window / 2;
     const t1 = tSeconds + window / 2;
     this.setLiveViewState(pauseAtViewport(t0, t1));
     this.renderer?.setViewport(t0, t1);
+    this.showViewRange(t0, t1);
     this.renderLiveStatus();
     this.flushViewUpdate();
   }
@@ -2228,6 +2411,10 @@ class GraphModule extends AwicModule {
     this.decodeRoleBindings = new Map();
     this.decodeRoleMinus = new Map();
     this.decodeOptionInputs = decoder ? initialOptionInputs(decoder) : new Map();
+    // Finding the rate from the line is the better start than a preset: 115200
+    // on a 9600 Bd line decodes to nothing but breaks.
+    const autoRate = decoder ? autoRateOptionId(decoder.id) : null;
+    if (autoRate !== null) this.decodeOptionInputs = new Map(this.decodeOptionInputs).set(autoRate, AUTO_RATE);
     this.renderDecodeRoles();
     this.renderDecodeOptions();
   }
@@ -2351,7 +2538,7 @@ class GraphModule extends AwicModule {
       row.className = LABEL;
       row.title = spec.description;
       const name = document.createElement("span");
-      name.className = "w-16 shrink-0";
+      name.className = "min-w-16 shrink-0"; // grows for `cs_active_high`, which its checkbox covered
       name.textContent = spec.id;
       row.appendChild(name);
 
@@ -2425,6 +2612,7 @@ class GraphModule extends AwicModule {
   private async onDecodeApplyClick(): Promise<void> {
     const decoder = this.currentDecoderInfo();
     this.decodeErrorEl.textContent = "";
+    this.decodeNoteEl.textContent = "";
     if (!decoder) return;
     const built = buildDecodeConfig(decoder, this.decodeRoleBindings, this.decodeOptionInputs, {
       minus: this.decodeRoleMinus,
@@ -2459,7 +2647,7 @@ class GraphModule extends AwicModule {
         annotations = response.annotations ?? [];
         rateHz = this.effective?.cfg.rate_hz ?? this.currentRateHz();
         origin = this.captureT0Seconds;
-        this.decodeErrorEl.textContent = decodeStatusLine(response);
+        this.renderDecodeNote(decodeStatusLine(response), annotations.length === 0);
         detectedRate = response.detected_baud ?? null;
       } else {
         const rec = this.liveRecId;
@@ -2478,11 +2666,13 @@ class GraphModule extends AwicModule {
         });
         annotations = response.annotations ?? [];
         rateHz = this.liveRateHz;
-        this.decodeErrorEl.textContent = decodeStatusLine(response);
+        this.renderDecodeNote(decodeStatusLine(response), annotations.length === 0);
         detectedRate = response.detected_baud ?? null;
         this.decodeActive = true;
+        this.decodedRange = response.truncated ? null : range;
       }
       this.decodeAnnotations = annotations;
+      this.decodeRan = true;
       this.decodeOriginSeconds = origin;
       this.decodeRate = decodeRateOf(decoder, options, detectedRate);
       this.applyDecodeAnnotationsToRenderer(channels.map((c) => c.channel), rateHz);
@@ -2490,6 +2680,17 @@ class GraphModule extends AwicModule {
     } catch (err) {
       this.decodeErrorEl.textContent = err instanceof Error ? err.message : String(err);
     }
+  }
+
+  /**
+   * What the server had to say about a decode that worked: the recording has
+   * ended, the list was cut. Not an error, so not in the error color; when
+   * nothing was decoded it is the explanation, and stands out.
+   */
+  private renderDecodeNote(text: string, nothingDecoded: boolean): void {
+    this.decodeNoteEl.textContent = text;
+    this.decodeNoteEl.classList.toggle("text-awic-warn", nothingDecoded);
+    this.decodeNoteEl.classList.toggle("text-awic-fg-muted", !nothingDecoded);
   }
 
   /** Redraws whatever the renderer holds for annotations under one lane per distinct bound channel — several roles on the same wire (SPI's CLK also carrying, say, a role reused elsewhere) would otherwise draw the same boxes twice. */
@@ -2504,6 +2705,7 @@ class GraphModule extends AwicModule {
   private renderDecodeFrames(rateHz: number): void {
     this.renderDecodeSummary(rateHz);
     this.decodeFramesEl.replaceChildren();
+    if (!this.decodeRan) return;
     const rows = decodedFrameRows(this.decodeAnnotations, rateHz, this.decodeOriginSeconds);
     if (rows.length === 0) {
       const hint = document.createElement("p");
@@ -2517,37 +2719,47 @@ class GraphModule extends AwicModule {
       button.type = "button";
       button.className = `${BUTTON_BASE} ${BUTTON_NEUTRAL} block w-full truncate text-left text-xs`;
       button.textContent = `${formatDecodedFrameTimestamp(row)} — ${row.label}`;
-      button.addEventListener("click", () => this.centerViewOnDecoded(row.tSeconds));
+      button.title = button.textContent; // the row cuts a long transaction
+      button.addEventListener("click", () => this.centerViewOnDecoded(row));
       this.decodeFramesEl.appendChild(button);
     }
   }
 
   /**
    * Clicking a decoded frame centers the view on it (SPEC T21: "clicking one
-   * centers the view on it"). Live mode reuses `centerViewOn` (pause +
+   * centers the view on it"), zoomed so that it is whole and its bytes can be
+   * read. Live mode reuses `centerViewOn` (pause +
    * `rec.view.update`, same as a pattern-search match); Single mode has no
    * server-side view to update — the whole capture is already client-side —
-   * so this just re-centers the renderer's own viewport, keeping whatever
-   * span is currently shown.
+   * so this just moves the renderer's own viewport.
    */
-  private centerViewOnDecoded(tSeconds: number): void {
+  private centerViewOnDecoded(row: DecodedFrameRow): void {
+    const tSeconds = row.tSeconds + row.durationSeconds / 2;
     if (this.mode === "live") {
-      this.centerViewOn(tSeconds);
+      this.centerViewOn(tSeconds, row.durationSeconds);
       return;
     }
     const t0 = Number(this.viewStartEl.value);
     const t1 = Number(this.viewEndEl.value);
-    const span = Number.isFinite(t0) && Number.isFinite(t1) && t1 > t0 ? t1 - t0 : 0.01;
+    const shown = Number.isFinite(t0) && Number.isFinite(t1) && t1 > t0 ? t1 - t0 : 0.01;
+    const span = frameSpanSeconds(row.durationSeconds, shown);
     const newT0 = tSeconds - span / 2;
     const newT1 = tSeconds + span / 2;
     this.renderer?.setViewport(newT0, newT1);
-    this.viewStartEl.value = String(newT0);
-    this.viewEndEl.value = String(newT1);
+    this.showViewRange(newT0, newT1);
   }
 
-  /** Live mode only (SPEC T21: "Live mode re-decodes the visible range when the view changes"), debounced via `decodeDebouncer`. */
+  /**
+   * Live mode only (SPEC T21: "Live mode re-decodes the visible range when the
+   * view changes"), debounced via `decodeDebouncer`. Not inside a range that
+   * is decoded already: clicking one row of 53 and zooming in on it left a
+   * list of that one row, and no way on to the next.
+   */
   private autoRedecode(): void {
-    if (this.mode === "live" && this.decodeActive) void this.onDecodeApplyClick();
+    if (this.mode !== "live" || !this.decodeActive) return;
+    const visible = this.computeVisibleRange();
+    if (visible && this.decodedRange && rangeCovers(this.decodedRange, visible)) return;
+    void this.onDecodeApplyClick();
   }
 
   /**
@@ -2559,9 +2771,10 @@ class GraphModule extends AwicModule {
     this.decodeSampleRateHz = rateHz;
     const decoder = this.currentDecoderInfo();
     const summary = summarizeDecode(this.decodeAnnotations, rateHz);
-    this.decodeSummaryEl.hidden = !decoder || summary.frames === 0;
-    if (!decoder || summary.frames === 0) return;
-    this.decodeSummaryLineEl.textContent = summaryLine(decoder.id, summary, this.decodeRate);
+    const rows = decodedFrameRows(this.decodeAnnotations, rateHz, this.decodeOriginSeconds);
+    this.decodeSummaryEl.hidden = !decoder || rows.length === 0;
+    if (!decoder || rows.length === 0) return;
+    this.decodeSummaryLineEl.textContent = summaryLine(decoder.id, summary, this.decodeRate, rows, rateHz);
     const hasData = summary.bytes > 0;
     this.decodeDumpControlsEl.hidden = !hasData;
     this.decodeDumpEl.hidden = !hasData;
@@ -2574,10 +2787,7 @@ class GraphModule extends AwicModule {
     this.decodeDumpEl.classList.toggle("whitespace-pre", !text);
     for (const button of this.decodeDumpControlsEl.querySelectorAll<HTMLButtonElement>("button[data-dump]")) {
       const active = button.dataset.dump === this.decodeDumpMode;
-      // Whole class strings, like the mode buttons: BUTTON_ACTIVE holds several
-      // classes, and classList.toggle takes exactly one.
-      button.className = `${BUTTON_BASE} ${active ? BUTTON_ACTIVE : BUTTON_NEUTRAL} text-xs`;
-      button.setAttribute("aria-pressed", String(active));
+      setSegment(button, active, "small");
     }
   }
 
@@ -2610,7 +2820,10 @@ class GraphModule extends AwicModule {
     this.decodeRate = null;
     this.decodeAnnotations = [];
     this.decodeActive = false;
+    this.decodeRan = false;
+    this.decodedRange = null;
     this.decodeErrorEl.textContent = "";
+    this.decodeNoteEl.textContent = "";
     this.renderer?.setAnnotations([]);
     this.renderDecodeFrames(1);
   }
@@ -2639,9 +2852,10 @@ class GraphModule extends AwicModule {
     this.rendererSelectEl.addEventListener("change", () => {
       this.rendererId = this.rendererSelectEl.value as RendererId;
       this.mountRenderer();
+      this.restorePlot();
     });
     this.rateSelectEl.addEventListener("change", () => this.applyLayout());
-    this.samplesInputEl.addEventListener("change", () => this.applyLayout());
+    this.captureMsEl.addEventListener("change", () => this.applyLayout());
     this.triggerEnabledEl.addEventListener("change", () => {
       this.triggerForm = { ...this.triggerForm, enabled: this.triggerEnabledEl.checked };
     });
@@ -2670,6 +2884,13 @@ class GraphModule extends AwicModule {
     }
     this.imageChannelEl.addEventListener("change", () => this.refreshImageControls());
     this.searchButtonEl.addEventListener("click", () => void this.onSearchClick());
+    this.searchPatternEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) void this.onSearchClick();
+    });
+    this.liveWindowInputEl.addEventListener("change", () => {
+      // Read when a view opens, and again here for the one that is open.
+      if (this.liveViewId !== null && this.liveViewState.following) this.flushViewUpdate();
+    });
     this.waitButtonEl.addEventListener("click", () => void this.onWaitClick());
     this.decodeDecoderEl.addEventListener("change", () => this.onDecodeDecoderChanged());
     this.decodeApplyEl.addEventListener("click", () => void this.onDecodeApplyClick());
@@ -2691,6 +2912,8 @@ class GraphModule extends AwicModule {
     const t1 = Number(this.viewEndEl.value);
     if (!Number.isFinite(t0) || !Number.isFinite(t1) || !this.renderer) return;
     this.renderer.setViewport(t0, t1);
+    if (this.mode === "single") this.streamViewFollows = false;
+    this.showViewRange(t0, t1);
     if (this.mode === "live" && this.liveViewId !== null) {
       this.setLiveViewState(pauseAtViewport(t0, t1));
       this.renderLiveStatus();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DeviceInfo, UsbTreeResult } from "../../proto/types";
-import { UsbTreeModel, collisionNote, flattenTree, formatId, isEmptyPort, overlayDeviceStates } from "./tree-model";
+import { UsbTreeModel, collisionNote, flattenTree, formatId, isEmptyPort, overlayDeviceStates, treeLines } from "./tree-model";
 import { benchTree } from "./fixtures";
 
 describe("formatId", () => {
@@ -228,5 +228,21 @@ describe("UsbTreeModel — flashing -> ready as one continuous transition (SPEC 
     expect(second.changedKeys).toEqual([]);
     expect(second.removedKeys).toEqual([]);
     expect(second.addedKeys).toEqual([]);
+  });
+});
+
+describe("treeLines", () => {
+  it("draws each branch down to its last row", () => {
+    // hub, port 1, port 2 (a hub) with two ports, port 3; then a second root
+    const lines = treeLines([0, 1, 1, 2, 2, 1, 0]);
+    expect(lines.map((l) => l.last)).toEqual([false, false, false, false, true, true, true]);
+    expect(lines.map((l) => l.parent)).toEqual([true, false, true, false, false, false, false]);
+    expect(lines.map((l) => l.through)).toEqual([[], [], [], [true], [true], [], []]);
+  });
+
+  it("ends a branch whose last row is itself a hub", () => {
+    const lines = treeLines([0, 1, 1, 2]);
+    expect(lines[2]).toEqual({ through: [], last: true, parent: true });
+    expect(lines[3]).toEqual({ through: [false], last: true, parent: false });
   });
 });

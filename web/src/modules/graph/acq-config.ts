@@ -41,6 +41,22 @@ export function buildAcqConfig(form: AcqFormState): AcqConfig {
 }
 
 /**
+ * How long a Single capture lasts unless the user says otherwise, ms. It used
+ * to be 1024 samples - 64 µs at an analyzer's top rate, flat lines on nearly
+ * every bus. A scope's is shorter: its samples are drawn one by one, and
+ * at 48 MS/s even 10 ms took up to 3 s to appear.
+ */
+export function defaultCaptureMs(analog: boolean): number {
+  return analog ? 2 : 200;
+}
+
+/** The samples a capture of `ms` milliseconds takes; `fallbackMs` stands in for an empty or impossible entry. */
+export function samplesForCapture(ms: number, rateHz: number, fallbackMs: number): number {
+  const span = Number.isFinite(ms) && ms > 0 ? ms : fallbackMs;
+  return Math.max(1, Math.round((span / 1000) * rateHz));
+}
+
+/**
  * The project convention (SPEC §5): the trigger event
  * lands at the capture's midpoint, giving equal pre- and post-trigger
  * history. Returns the sample index (0-based) that a trigger marker should

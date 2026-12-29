@@ -23,6 +23,11 @@ import { MCP_SCRIPT, waveformSvg, type ScriptedCall } from "./mcp-script";
 import { I2C_HZ, LogicScene, PERIOD_S, SPI_HZ, UART_BAUD, WIRING, analogPeriodS, analogVolts, noiseCode, sampleAtOrAfter } from "./scene";
 import { ESP_ID, LOGIC_ID, SCOPE_ID, UART_BRIDGE_ID, UsbBench } from "./usb-bench";
 
+/** The server takes both for "find the baud rate from the line". */
+function isAutoBaud(value: OptionSetting["value"] | undefined): boolean {
+  return value === 0 || value === "auto";
+}
+
 /**
  * A complete AWIC server, in the browser, for the demo: it speaks the wire
  * protocol of SPECIFICATION.md §3 through a {@link SocketLike}, so `WsClient`
@@ -386,7 +391,7 @@ export class DemoServer {
         text: a.text,
       });
     }
-    const auto = decoder === "uart" && options.find((o) => o.id === "baud")?.value === 0;
+    const auto = decoder === "uart" && isAutoBaud(options.find((o) => o.id === "baud")?.value);
     return { annotations, truncated: omitted > 0, omitted, ...(auto ? { detected_baud: UART_BAUD } : {}) };
   }
 

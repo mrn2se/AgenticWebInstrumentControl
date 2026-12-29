@@ -202,6 +202,10 @@ test points, for trying AWIC, and for demos, with no hardware (crate `awic-sim`)
   GitHub, and GitHub Discussions as the place for questions, ideas and problems.
 - Graph: capability-driven controls, Single and Live modes, cursors, measurements, decode panel,
   search box, Analyze menu. WebGL2 renderer by default, Plotly selectable.
+- The plot marks data still loading, how much more there is on either side, where the data ends, and
+  time that was never recorded.
+- Single captures a chosen time (200 ms on an analyzer, 2 ms on a scope by default); its Start takes
+  over from this tab's own Live recording. Each mode shows its last data again on return.
 - Graph plot: wheel/pinch zoom, sideways swipe or Shift+wheel pan, drag, double-click fit; zoom and
   pan stay within the data. Volt grid and V/div per analog lane, a trigger marker (time and level)
   on triggered captures, labels that stay readable over traces, a hint on the empty plot. A new
@@ -209,6 +213,10 @@ test points, for trying AWIC, and for demos, with no hardware (crate `awic-sim`)
   arrives.
 - Measurements grouped per capture with time, rate and length; earlier captures marked; SI
   prefixes and no more digits than the converter resolves.
+- Decode panel: one row per transaction with its address and bytes; a click shows that transaction
+  with its bytes labelled on the plot, and the list stays to step through.
+- USB tree with connecting lines and an icon per kind of device.
+- Actions are buttons; choices (Single/Live, theme) are a segmented control; tabs are underlined.
 - A toolbar that keeps its shape across states and modes; sample rates in MS/s.
 - MCP log: *Follow* unticks when you scroll up to read and ticks again at the bottom.
 - Compact layout: no page scroll at any window size on any tab; narrow windows stack or fold the
