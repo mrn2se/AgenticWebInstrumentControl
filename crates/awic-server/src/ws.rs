@@ -7,7 +7,8 @@
 //! - the **reader** loop below, which parses each incoming text frame and
 //!   spawns its dispatch (so one slow request can't block another — this is
 //!   what makes concurrent in-flight requests with distinct `id`s resolve
-//!   independently, SPEC §3.1);
+//!   independently, SPEC §3.1) - except requests that only make sense in the
+//!   order they were sent, which wait for the one before them ([`Ordered`]);
 //! - the **event forwarder**, subscribed to the [`awic_core::EventBus`] for
 //!   the lifetime of the connection;
 //! - the **writer**, the only task that actually touches the socket's sink,
@@ -24,7 +25,7 @@ use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{ConnectInfo, State, WebSocketUpgrade};
 use axum::response::IntoResponse;
 use futures::{SinkExt, StreamExt};
-use tokio::sync::{mpsc, Mutex as AsyncMutex};
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 
 use awic_proto::Response;
 
@@ -40,6 +41,30 @@ use crate::state::AppState;
 /// frames specifically, [`crate::stream::forward_stream`] uses `try_send`
 /// and drops rather than waiting on this bound.
 const OUT_QUEUE_CAPACITY: usize = 64;
+
+/// What a request must stay in order with. Every request runs in a task of its
+/// own, and those overtake each other: typed quickly, "help" reached a serial
+/// port as "hepl", as the browser sends one `term.write` per key.
+///
+/// `term.close` is deliberately not here: a write can wait on a port that has
+/// stalled, and closing the session is how to get out of that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Ordered {
+    /// Input to one terminal session.
+    TerminalInput(u16),
+    /// Changes of one recording view: the last one sent is the one meant.
+    View(u16),
+}
+
+impl Ordered {
+    fn of(request: &awic_proto::Request) -> Option<Self> {
+        match request {
+            awic_proto::Request::TermWrite { session, .. } => Some(Self::TerminalInput(*session)),
+            awic_proto::Request::RecViewUpdate { view, .. } => Some(Self::View(*view)),
+            _ => None,
+        }
+    }
+}
 
 /// One message waiting to be written to a connection's socket.
 pub enum WsOut {
@@ -147,6 +172,9 @@ async fn handle_socket(socket: WebSocket, state: AppState, peer: SocketAddr) {
         }
     });
 
+    // The newest request per `Ordered` key: resolves when it has been handled.
+    let mut newest: HashMap<Ordered, oneshot::Receiver<()>> = HashMap::new();
+
     while let Some(msg) = stream.next().await {
         let Ok(msg) = msg else { break };
         match msg {
@@ -155,16 +183,27 @@ async fn handle_socket(socket: WebSocket, state: AppState, peer: SocketAddr) {
                 let out_tx = out_tx.clone();
                 let origin = origin.clone();
                 let term_subs = term_subs.clone();
+                let request = parse_request(text.as_str());
+                // Queued here, in the one place that sees requests in order.
+                let turn = request.as_ref().ok().and_then(Ordered::of).map(|key| {
+                    let (done, handled) = oneshot::channel::<()>();
+                    (newest.insert(key, handled), done)
+                });
                 tokio::spawn(async move {
-                    let response = handle_text_message(
-                        &state,
-                        &out_tx,
-                        conn_id,
-                        text.as_str(),
-                        &origin,
-                        &term_subs,
-                    )
-                    .await;
+                    // Dropped at the end of the task, however it ends, which
+                    // is what lets the next one go ahead.
+                    let _done = match turn {
+                        Some((previous, done)) => {
+                            if let Some(previous) = previous {
+                                let _ = previous.await;
+                            }
+                            Some(done)
+                        }
+                        None => None,
+                    };
+                    let response =
+                        handle_request(&state, &out_tx, conn_id, request, &origin, &term_subs)
+                            .await;
                     if let Some(response) = response {
                         let _ = out_tx.send(WsOut::Text(response)).await;
                     }
@@ -202,18 +241,18 @@ async fn handle_socket(socket: WebSocket, state: AppState, peer: SocketAddr) {
     let _ = writer.await;
 }
 
-/// Parses and dispatches one incoming text frame, returning the JSON to send
+/// Dispatches one incoming request (or the reason it is none), returning the JSON to send
 /// back — `None` only if serializing the response itself somehow fails
 /// (never for a bad request, which still gets a `Response`).
-async fn handle_text_message(
+async fn handle_request(
     state: &AppState,
     out_tx: &mpsc::Sender<WsOut>,
     conn_id: u64,
-    text: &str,
+    request: Result<awic_proto::Request, Box<Response>>,
     origin: &str,
     term_subs: &TermSubscriptions,
 ) -> Option<String> {
-    let response = match parse_request(text) {
+    let response = match request {
         Ok(request) => {
             dispatch::handle_request_with_origin(state, out_tx, conn_id, request, origin, term_subs)
                 .await

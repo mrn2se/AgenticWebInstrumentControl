@@ -632,7 +632,8 @@ off  size  field
  8   ..    payload bytes
 ```
 
-Client → server input is JSON (`term.write`), since keystrokes are small. Terminal frames go
+Client → server input is JSON (`term.write`), since keystrokes are small. Writes to one session
+are handled in the order they were sent, though other requests run side by side (§3.1). Terminal frames go
 through the connection's bounded queue with the same drop-and-count policy as sample frames, and
 a dropped frame shows in the terminal as a visible `[… n bytes dropped …]` marker rather than
 silently missing text.

@@ -117,3 +117,59 @@ async fn scpi_console_answers_idn_over_the_terminal_source() {
     let text = expect_term_output(&mut ws, session, "AWIC,awic,0,").await;
     assert!(text.contains("AWIC,awic,0,"), "{text}");
 }
+
+/// The browser sends one `term.write` per keystroke without waiting for the
+/// answers. Each used to be handled in a task of its own, free to overtake the
+/// one before it: "help" reached a serial device as "hepl".
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keystrokes_sent_in_a_burst_arrive_in_order() {
+    const LINES: usize = 40;
+    let url = spawn_server().await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url)
+        .await
+        .expect("connect");
+    let send = |id: u32, body: serde_json::Value| {
+        let mut request = json!({ "v": 1, "id": id });
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(body.as_object().unwrap().clone());
+        ClientMessage::Text(request.to_string().into())
+    };
+    ws.send(send(1, json!({ "op": "term.open", "source": "scpi" })))
+        .await
+        .expect("send term.open");
+    let session = loop {
+        let msg = ws.next().await.expect("stream open").expect("ws message");
+        if let ClientMessage::Text(text) = msg {
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if value["id"] == 1 {
+                break value["result"]["session"].as_u64().unwrap() as u16;
+            }
+        }
+    };
+    expect_term_output(&mut ws, session, "SCPI> ").await;
+
+    let keys = "*IDN?\n".repeat(LINES);
+    for (i, key) in keys.chars().enumerate() {
+        ws.feed(send(
+            2 + i as u32,
+            json!({ "op": "term.write", "session": session, "data": key.to_string() }),
+        ))
+        .await
+        .expect("send term.write");
+    }
+    ws.flush().await.expect("flush");
+
+    let mut output = String::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while output.matches("AWIC,awic,0,").count() < LINES {
+            let msg = ws.next().await.expect("stream open").expect("ws message");
+            if let ClientMessage::Binary(bytes) = msg {
+                output.push_str(&String::from_utf8_lossy(&bytes[HEADER_LEN..]));
+            }
+        }
+    })
+    .await;
+    assert_eq!(output.matches("AWIC,awic,0,").count(), LINES, "{output}");
+}
