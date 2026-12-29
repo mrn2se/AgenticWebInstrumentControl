@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { coverage, detailExhausted, roughSpan, type CoverageInput } from "./view-coverage";
+import { captureLimits, coverage, detailExhausted, roughSpan, type CoverageInput } from "./view-coverage";
 
 function input(over: Partial<CoverageInput>): CoverageInput {
   return {
@@ -62,6 +62,22 @@ describe("roughSpan", () => {
     expect(roughSpan(1.234)).toBe("1.2 s");
     expect(roughSpan(0.3456)).toBe("350 ms");
     expect(roughSpan(127)).toBe("130 s");
+  });
+});
+
+describe("captureLimits", () => {
+  const received = { t0: 0, t1: 0.05 };
+  it("counts what a running capture still has to deliver as missing, not as the end", () => {
+    const limits = captureLimits(received, 0.2, true);
+    expect(limits).toEqual({ t0: 0, t1: 0.2 });
+    const c = coverage(input({ view: { t0: 0, t1: 0.2 }, loaded: received, limits, growing: true }));
+    expect(c.missing).toEqual([{ t0: 0.05, t1: 0.2 }]);
+    expect(c.outside).toEqual([]);
+    expect(coverage(input({ view: received, loaded: received, limits, growing: true })).after).toBe("150 ms more ›");
+  });
+  it("is what arrived once the capture is over, however short it fell", () => {
+    expect(captureLimits(received, 0.2, false)).toEqual(received);
+    expect(captureLimits(null, 0.2, true)).toBeNull();
   });
 });
 

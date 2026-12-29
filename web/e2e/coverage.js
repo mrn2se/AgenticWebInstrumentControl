@@ -15,9 +15,22 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
   let hold = false;
   let held = [];
   let release = () => {};
+  let releaseOne = () => {};
   await page.routeWebSocket(/.*/, (ws) => {
     const server = ws.connectToServer();
-    server.onMessage((m) => { if (hold && typeof m !== 'string') held.push(m); else ws.send(m); });
+    // The end of a capture waits its turn behind the data it follows.
+    const holds = (m) => typeof m !== 'string' || /"state":"stopped"/.test(m);
+    // And "running" comes before the answer that names its stream, as it may.
+    let answer = null;
+    ws.onMessage((m) => { if (hold && /"op":"acq.start"/.test(m)) answer = { id: JSON.parse(m).id, m: null, ran: false }; server.send(m); });
+    server.onMessage((m) => {
+      if (!answer || typeof m !== 'string') return pass(m);
+      if (JSON.parse(m).id === answer.id) answer.m = m;
+      else { pass(m); answer.ran ||= /"state":"running"/.test(m); }
+      if (answer.m && answer.ran) { ws.send(answer.m); answer = null; }
+    });
+    const pass = (m) => { if (hold && holds(m)) held.push(m); else ws.send(m); };
+    releaseOne = () => { if (held.length) ws.send(held.shift()); };
     release = () => { hold = false; for (const m of held.splice(0)) ws.send(m); };
   });
   await page.goto(URL, { waitUntil: 'networkidle' });
@@ -56,6 +69,26 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
   m = await until((x) => /more/.test(x.before));
   check(/^‹ .* more$/.test(m.before) && /more ›$/.test(m.after) && !m.busy, `zoomed in, it says how much more there is (${show(m)})`);
 
+  // A longer capture, held back after its first piece: the rest is still to come.
+  await g.locator('#popover-acq-btn').click();
+  const captureMs = await g.locator('#capture-ms').inputValue();
+  await g.locator('#capture-ms').fill('2000');
+  await g.locator('#capture-ms').dispatchEvent('change');
+  await page.keyboard.press('Escape');
+  hold = true;
+  await g.locator('#start').click();
+  for (const end = Date.now() + 10000; Date.now() < end && held.length < 1;) await page.waitForTimeout(10);
+  releaseOne();
+  m = await until((x) => x.busy && /more/.test(x.after));
+  check(m.busy && /more ›$/.test(m.after), `while a capture arrives, it says how much is still to come (${show(m)})`);
+  release();
+  m = await until((x) => !x.busy && x.after === 'end');
+  check(!m.busy && m.after === 'end', `and ends when it is complete (${show(m)})`);
+  await g.locator('#popover-acq-btn').click();
+  await g.locator('#capture-ms').fill(captureMs);
+  await g.locator('#capture-ms').dispatchEvent('change');
+  await page.keyboard.press('Escape');
+
   // Live, stopped, with something to go back to.
   await g.locator('#mode-live').click();
   await g.locator('#start').click();
@@ -81,6 +114,22 @@ const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${what}`); i
   // The plot allows a little room past the end, marked as empty: not loading.
   check(!m.busy && !m.regions.includes('loading'), `the marks go once the data is in (${show(m)})`);
   await shot('coverage-loaded');
+
+  // Two changes in a row: the first one's answer is not the last word.
+  hold = true;
+  await middle();
+  for (let i = 1; i <= 2; i++) {
+    await page.mouse.wheel(0, -300);
+    for (const end = Date.now() + 5000; Date.now() < end && held.length < i;) await page.waitForTimeout(20);
+  }
+  const answers = held.length;
+  releaseOne();
+  await page.waitForTimeout(200);
+  m = await marks();
+  check(answers === 2 && m.busy, `an answer to an earlier view does not end the loading (${answers} answers, ${show(m)})`);
+  release();
+  m = await until((x) => !x.busy);
+  check(!m.busy, 'the last answer does');
 
   // Zooming in keeps the coarse picture up: only the bar says finer data comes.
   hold = true;

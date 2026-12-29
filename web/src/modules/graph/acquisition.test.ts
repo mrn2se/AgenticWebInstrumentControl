@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyAcqStateEvent,
+  applyStarting,
   applyStopped,
   applyStreamStarted,
   canStart,
@@ -34,7 +35,21 @@ describe("acquisition state (server-authoritative, SPEC §11)", () => {
   it("ignores an acq.state event for a different stream", () => {
     const started = applyStreamStarted(initialAcquisitionState(), { stream: 7, capture: "capture://abc" });
     const unaffected = applyAcqStateEvent(started, { stream: 99, state: "running" });
-    expect(unaffected).toEqual(started);
+    expect(unaffected).toMatchObject({ streamId: 7, state: "idle", message: null });
+  });
+
+  it("keeps a state that arrives before the acq.start answer naming its stream", () => {
+    const early = applyAcqStateEvent(applyStarting(initialAcquisitionState()), { stream: 7, state: "running" });
+    expect(early.state).toBe("idle");
+    const started = applyStreamStarted(early, { stream: 7, capture: "capture://abc" });
+    expect(started.state).toBe("running");
+    expect(canStop(started)).toBe(true);
+    expect(applyStreamStarted(early, { stream: 8, capture: "capture://abc" }).state).toBe("idle");
+  });
+
+  it("does not take an old stream's state for a new one with the same id", () => {
+    const old = applyAcqStateEvent(initialAcquisitionState(), { stream: 1, state: "stopped" });
+    expect(applyStreamStarted(applyStarting(old), { stream: 1, capture: "capture://abc" }).state).toBe("idle");
   });
 
   it("carries the server's error message through unchanged", () => {

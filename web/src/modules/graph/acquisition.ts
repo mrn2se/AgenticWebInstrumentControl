@@ -16,26 +16,45 @@ export interface AcquisitionUiState {
   /** `"idle"` until the server's first `acq.state` event for this stream arrives. */
   readonly state: AcqState | "idle";
   readonly message: string | null;
+  /**
+   * The newest event of a stream not tracked (yet). The server sends events
+   * and answers side by side, so a stream's `running` can arrive before the
+   * `acq.start` answer that names it; dropped, the whole capture looked idle,
+   * with Stop disabled.
+   */
+  readonly early: AcqStateEvent | null;
+}
+
+interface AcqStateEvent {
+  readonly stream: number;
+  readonly state: AcqState;
+  readonly msg?: string | null;
 }
 
 export function initialAcquisitionState(): AcquisitionUiState {
-  return { streamId: null, captureHandle: null, state: "idle", message: null };
+  return { streamId: null, captureHandle: null, state: "idle", message: null, early: null };
 }
 
-/** Records the stream id and capture handle an `acq.start` response named — not an assumed running state. */
+/** Before `acq.start` goes out: what came earlier is not about the new stream, even under its id (ids restart with the server). */
+export function applyStarting(state: AcquisitionUiState): AcquisitionUiState {
+  return { ...state, early: null };
+}
+
+/** Records the stream id and capture handle an `acq.start` response named — not an assumed running state, but any the server has already reported for it. */
 export function applyStreamStarted(
   state: AcquisitionUiState,
   started: { readonly stream: number; readonly capture: string },
 ): AcquisitionUiState {
-  return { ...state, streamId: started.stream, captureHandle: started.capture, state: "idle", message: null };
+  const tracked = { ...state, streamId: started.stream, captureHandle: started.capture, state: "idle", message: null, early: null } as const;
+  return state.early ? applyAcqStateEvent(tracked, state.early) : tracked;
 }
 
 /** Applies a server-pushed `acq.state` event (SPEC §3.1) — the only source of truth for `state`. */
 export function applyAcqStateEvent(
   state: AcquisitionUiState,
-  event: { readonly stream: number; readonly state: AcqState; readonly msg?: string | null },
+  event: AcqStateEvent,
 ): AcquisitionUiState {
-  if (event.stream !== state.streamId) return state; // not this panel's stream
+  if (event.stream !== state.streamId) return { ...state, early: event }; // not this panel's stream, or not known to be yet
   return { ...state, state: event.state, message: event.msg ?? null };
 }
 

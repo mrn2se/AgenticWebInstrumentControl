@@ -71,6 +71,15 @@ export function coverage(input: CoverageInput): Coverage {
   };
 }
 
+/**
+ * All the data a Single capture has or, while it runs, will have: what is
+ * still to come counts as loading, not as the end.
+ */
+export function captureLimits(received: TimeRange | null, expectedSeconds: number, running: boolean): TimeRange | null {
+  if (!received || !running) return received;
+  return { t0: received.t0, t1: Math.max(received.t1, received.t0 + expectedSeconds) };
+}
+
 /** A stretch of a capture that arrived as summaries, `bucketSeconds` each. */
 export interface CoarseSpan extends TimeRange {
   readonly bucketSeconds: number;

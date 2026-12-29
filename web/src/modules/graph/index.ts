@@ -1,6 +1,6 @@
 import { PLOTLY_MARGIN } from "../../render/plotly-mapping";
 import { CoverageOverlay } from "./coverage-overlay";
-import { coverage, detailExhausted, type CoarseSpan } from "./view-coverage";
+import { captureLimits, coverage, detailExhausted, type CoarseSpan } from "./view-coverage";
 import { AwicModule } from "../../shell/module";
 import { registerModule } from "../../shell/registry";
 import { Popover } from "../../shell/popover";
@@ -34,6 +34,7 @@ import {
   type AcquisitionUiState,
   applyAcqStateEvent,
   applyStopped,
+  applyStarting,
   applyStreamStarted,
   initialAcquisitionState,
 } from "./acquisition";
@@ -184,6 +185,8 @@ class GraphModule extends AwicModule {
   /** The Live view changed and its data has not arrived; `liveViewAsked` once the server knows. */
   private liveViewPending = false;
   private liveViewAsked = false;
+  /** Fixed ranges asked for and not answered yet. Each gets one frame, in order, so the last one out is the current view's. */
+  private fixedFramesDue = 0;
   /** What of the Single capture is drawn, and the parts of it that arrived as summaries. */
   private streamBounds: TimeRange | null = null;
   private streamCoarse: CoarseSpan[] = [];
@@ -734,6 +737,7 @@ class GraphModule extends AwicModule {
       this.ctx.ws.viewFrames.on((frame) => {
         const renderer = this.renderer;
         if (this.mode !== "live" || frame.header.viewId !== this.liveViewId || !renderer) return;
+        if (!frame.header.flags.follow) this.fixedFramesDue = Math.max(0, this.fixedFramesDue - 1);
         // Frames still in flight for the view the user just left: a follow
         // frame after a zoom or pan, or a fixed-range one after Follow. Drawn,
         // they replaced the traces with data outside the new view and the
@@ -746,6 +750,7 @@ class GraphModule extends AwicModule {
         if (frame.header.flags.follow !== this.liveViewState.following) {
           if (performance.now() - this.liveViewChangedAt < LIVE_VIEW_CHANGE_GRACE_MS) return;
           this.liveViewChangedAt = performance.now();
+          this.fixedFramesDue = 0;
           this.recStatusEl.textContent = "view change not applied yet — sending it again";
           this.recStatusEl.title = this.recStatusEl.textContent;
           this.flushViewUpdate();
@@ -755,7 +760,7 @@ class GraphModule extends AwicModule {
         const loaded = tracesTimeBounds(traces);
         this.liveLoaded = loaded;
         // An answer to a view the user has since changed again is not the last word.
-        if (this.liveViewAsked) this.liveViewPending = false;
+        if (this.liveViewAsked && (this.liveViewState.following || this.fixedFramesDue === 0)) this.liveViewPending = false;
         this.liveFrameCount += 1;
         this.dataset.liveFrames = String(this.liveFrameCount);
         this.markPlotHasData();
@@ -1318,7 +1323,7 @@ class GraphModule extends AwicModule {
     const found = coverage({
       view: this.viewRange,
       loaded: live ? this.liveLoaded : this.streamBounds,
-      limits: live ? this.liveLimits : this.streamBounds,
+      limits: live ? this.liveLimits : captureLimits(this.streamBounds, this.streamTimebaseSeconds(), this.acqState.state === "running"),
       following: live && this.liveViewState.following,
       growing: live ? recording?.state === "recording" : this.acqState.state === "running",
       dropped: (recording?.first_sample ?? 0) > 0,
@@ -1376,6 +1381,7 @@ class GraphModule extends AwicModule {
       // capture's frames would be joined onto the old one's.
       this.cancelStreamDraw();
       this.streamTracesFor = null;
+      this.acqState = applyStarting(this.acqState);
       const started = await this.ctx.ws.send("acq.start", { device });
       this.captureInfos.set(started.capture, {
         capture: started.capture,
@@ -1763,6 +1769,7 @@ class GraphModule extends AwicModule {
       this.liveViewState = initialLiveViewState();
       this.liveViewPending = true;
       this.liveViewAsked = true; // by `rec.view` below
+      this.fixedFramesDue = 0;
       this.liveSnapshotCapture = null;
       this.renderSnapshotSection();
       this.resetDecodeResults();
@@ -1975,9 +1982,13 @@ class GraphModule extends AwicModule {
         .send("rec.view.update", { view, follow_s: followWindowSeconds(this.currentFollowWindowSeconds()), columns })
         .catch(() => this.onViewUpdateFailed());
     } else if (this.liveViewState.t0 !== null && this.liveViewState.t1 !== null) {
+      this.fixedFramesDue += 1;
       this.ctx.ws
         .send("rec.view.update", { view, t0_s: this.liveViewState.t0, t1_s: this.liveViewState.t1, columns })
-        .catch(() => this.onViewUpdateFailed());
+        .catch(() => {
+          this.fixedFramesDue = Math.max(0, this.fixedFramesDue - 1);
+          this.onViewUpdateFailed();
+        });
     }
   }
 
