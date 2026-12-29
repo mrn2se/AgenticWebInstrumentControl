@@ -368,8 +368,16 @@ jobs:
           name: awic-notices
           path: notices
       - run: cp notices/THIRD-PARTY-LICENSES.txt notices/awic-web.cdx.json site/
+      # deploy-pages refuses two artifacts of the same name in one run, so each
+      # attempt has its own; otherwise re-running this job could never succeed.
       - uses: actions/upload-pages-artifact@v5
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: site
+      # GitHub can take a few seconds to list an artifact that was just uploaded,
+      # and deploy-pages looks only once (actions/deploy-pages#451).
+      - run: sleep 10
       - id: deploy
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
