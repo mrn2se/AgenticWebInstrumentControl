@@ -726,10 +726,10 @@ from what is attached*, so a newly connected keyboard is protected the moment it
 | Attached | Protected by default | Why |
 |---|---|---|
 | a hub | yes | switching it cuts every device behind it |
-| HID (class 0x03) | yes | keyboard, mouse |
+| keyboard or mouse (HID class 0x03, boot subclass 0x01, protocol 0x01 or 0x02) | yes | may be the only way to operate the host |
 | mass storage (0x08) | yes | may be a disk in use |
 | wireless controller (0xE0) | yes | e.g. Bluetooth |
-| anything else, or nothing | no | instruments, programmers, UARTs, empty ports |
+| anything else, or nothing | no | instruments, programmers, UARTs, empty ports; also other HID devices, since many debug probes (CMSIS-DAP v1) are HID |
 
 The user can lock or unlock any port — protect a programmer, or deliberately allow cutting a hub.
 Those choices are **session state**, persisted in `usb-ports.json` under `[server] state_dir`
