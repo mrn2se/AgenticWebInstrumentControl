@@ -504,7 +504,7 @@ fn to_wire_transaction(t: &Transaction, rate_hz: f64, decoder: DecoderId) -> Dec
 
 /// The option holding the bit rate a decoder can detect on its own: UART's
 /// `baud`, CAN's `bitrate`.
-fn auto_rate_option(decoder: DecoderId) -> Option<&'static str> {
+pub fn auto_rate_option(decoder: DecoderId) -> Option<&'static str> {
     match decoder {
         DecoderId::Uart => Some("baud"),
         DecoderId::Can => Some("bitrate"),
@@ -1398,28 +1398,6 @@ pub fn to_wire_annotation(a: &Annotation) -> DecodedAnnotation {
     }
 }
 
-/// Renders a decoder's freshly produced annotations as terminal bytes (SPEC
-/// §11.2: "UART bytes as text, I²C and SPI transactions as one line each"),
-/// shared by the `decode` terminal source.
-pub fn render_terminal(decoder: DecoderId, annotations: &[Annotation]) -> Vec<u8> {
-    match decoder {
-        DecoderId::Uart => awic_decode::terminal::render_uart(annotations),
-        DecoderId::I2c => join_lines(awic_decode::terminal::render_i2c(annotations)),
-        DecoderId::Spi => join_lines(awic_decode::terminal::render_spi(annotations)),
-        DecoderId::Can => join_lines(awic_decode::terminal::render_can(annotations)),
-        DecoderId::OneWire => join_lines(awic_decode::terminal::render_onewire(annotations)),
-    }
-}
-
-fn join_lines(lines: Vec<String>) -> Vec<u8> {
-    let mut out = Vec::new();
-    for line in lines {
-        out.extend_from_slice(line.as_bytes());
-        out.extend_from_slice(b"\r\n");
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1803,7 +1781,13 @@ mod tests {
                 crc_ok: true
             }
         );
-        let text = String::from_utf8(render_terminal(DecoderId::OneWire, &anns)).unwrap();
+        let mut renderer = awic_decode::terminal::TextRenderer::new(
+            awic_decode::terminal::TextProtocol::OneWire,
+            false,
+        );
+        let mut text = renderer.push(&anns);
+        text.extend(renderer.finish());
+        let text = String::from_utf8(text).unwrap();
         assert_eq!(
             text,
             "reset  Read ROM  02-00000001B81C  44\r\nreset NO-PRESENCE\r\n"
@@ -1893,44 +1877,5 @@ mod tests {
 
         let spi_channels = vec![mapping(ChannelRole::Clk, 0), mapping(ChannelRole::Mosi, 1)];
         assert!(build_decoder(DecoderId::Spi, &spi_channels, &[], 1_000_000).is_ok());
-    }
-
-    fn ann(start: u64, end: u64, level: u8, kind: AnnotationKind, text: &str) -> Annotation {
-        Annotation {
-            start_sample: start,
-            end_sample: end,
-            level,
-            kind,
-            text: text.to_string(),
-        }
-    }
-
-    #[test]
-    fn render_terminal_dispatches_per_decoder() {
-        let anns = vec![ann(0, 1, 0, AnnotationKind::Data(0x41), "0x41")];
-        assert_eq!(render_terminal(DecoderId::Uart, &anns), vec![0x41]);
-
-        let anns = vec![ann(0, 0, 0, AnnotationKind::Start, "S")];
-        assert_eq!(render_terminal(DecoderId::I2c, &anns), b"S\r\n".to_vec());
-
-        let anns = vec![ann(
-            0,
-            9,
-            0,
-            AnnotationKind::CanFrame {
-                id: 0x123,
-                extended: false,
-                remote: false,
-                dlc: 2,
-                data: vec![0xDE, 0xAD],
-                crc_ok: true,
-                acked: false,
-            },
-            "",
-        )];
-        assert_eq!(
-            render_terminal(DecoderId::Can, &anns),
-            b"  can  123   [2]  DE AD  NO-ACK\r\n".to_vec()
-        );
     }
 }

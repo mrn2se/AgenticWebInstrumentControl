@@ -4,6 +4,7 @@ import type {
   ChannelCalibration,
   ChannelMapping,
   DecodedAnnotation,
+  DecodeOpenSpec,
   DecoderId,
   DeviceInfo,
   Event as ServerEvent,
@@ -200,7 +201,7 @@ export class DemoServer {
       ...serial,
       { source: "log", kind: "log", label: "Server log", available: true },
       { source: "scpi", kind: "scpi", label: "SCPI console", available: true },
-      { source: "decode", kind: "decode", label: "Decode a recording…", available: true },
+      { source: "decode", kind: "decode", label: "Decode a signal…", available: true },
     ];
   }
 
@@ -415,6 +416,10 @@ export class DemoServer {
     this.log(`rec.start rec=${rec.rec} device=${device} rate_hz=${rec.rate} origin=web`);
     this.emit({ event: "rec.state", rec: rec.rec, state: "recording" } as Omit<ServerEvent, "v">);
     return rec;
+  }
+
+  liveRecordingOn(device: string): Recording | undefined {
+    return [...this.recordings.values()].find((r) => r.device === device && r.state === "recording");
   }
 
   recording(id: number): Recording {
@@ -1359,7 +1364,7 @@ export class DemoSocket implements SocketLike {
     this.deliver(termFrame(session.id, session.sequence++, text));
   }
 
-  private openTerminal(source: string, decode: { rec: number; decoder: DecoderId; channels: ChannelMapping[]; options: OptionSetting[] } | null) {
+  private openTerminal(source: string, decode: DecodeOpenSpec | null) {
     const server = this.server;
     const info = server.terminalSources().find((s) => s.source === source);
     if (!info) throw new DemoError("source_not_found", `no terminal source ${source}`);
@@ -1386,23 +1391,44 @@ export class DemoSocket implements SocketLike {
     } else if (source === "scpi") {
       later("SCPI console. Try *IDN? or SYST:VERS?\r\n");
     } else if (source === "decode" && decode) {
-      const rec = server.recording(decode.rec);
-      const refusal = server.decode(decode.decoder, decode.channels, decode.options, rec, 0, 0, 0).note;
-      if (refusal) {
-        later(`${refusal}\r\n`);
-      } else {
-        let cursor = server.recordingHead(rec) / rec.rate;
-        start(() => {
-          const head = server.recordingHead(rec) / rec.rate;
-          const items = server.decode(decode.decoder, decode.channels, decode.options, rec, cursor, head, 0).annotations;
-          cursor = head;
-          // A decode terminal scrolls fast enough at one line per second: more would be unreadable, not more real.
-          const text = decode.decoder === "uart"
-            ? items.slice(0, 24).map((a) => (a.kind.kind === "data" ? String.fromCharCode(a.kind.value) : "")).join("").replace(/\r?\n/g, "\r\n")
-            : `${items.slice(0, 12).map((a) => a.text).join(" ")}\r\n`;
-          if (text.trim()) this.writeTerm(session, text);
-        }, 1000);
-      }
+      const state = (state: "open" | "waiting", msg: string | null): void =>
+        this.deliver(JSON.stringify({ v: 1, event: "term.state", session: session.id, state, msg }));
+      const find = (): Recording | undefined =>
+        typeof decode.rec === "number" ? server.recording(decode.rec) : decode.device ? server.liveRecordingOn(decode.device) : undefined;
+      let rec = find();
+      let cursor = 0;
+      let refusal: string | null | undefined;
+      const begin = (found: Recording): void => {
+        rec = found;
+        cursor = server.recordingHead(found) / found.rate;
+        refusal = server.decode(decode.decoder, decode.channels, decode.options, found, 0, 0, 0).note;
+        if (refusal) later(`${refusal}\r\n`);
+      };
+      const idle = "nothing is being recorded: start a Live recording of this device on the Graph tab";
+      if (rec) begin(rec);
+      else setTimeout(() => state("waiting", idle), 20);
+      start(() => {
+        const live = rec?.state === "recording" ? rec : undefined;
+        if (!live) {
+          if (rec) state("waiting", "recording stopped; goes on with the next Live recording");
+          rec = undefined;
+          const next = find();
+          if (next?.state === "recording") {
+            state("open", null);
+            begin(next);
+          }
+          return;
+        }
+        if (refusal) return;
+        const head = server.recordingHead(live) / live.rate;
+        const items = server.decode(decode.decoder, decode.channels, decode.options, live, cursor, head, 0).annotations;
+        cursor = head;
+        // A decode terminal scrolls fast enough at one line per second: more would be unreadable, not more real.
+        const text = decode.decoder === "uart"
+          ? items.slice(0, 24).map((a) => (a.kind.kind === "data" ? String.fromCharCode(a.kind.value) : "")).join("").replace(/\r?\n/g, "\r\n")
+          : `${items.slice(0, 12).map((a) => a.text).join(" ")}\r\n`;
+        if (text.trim()) this.writeTerm(session, text);
+      }, 1000);
     }
     return { session: session.id, source, kind: info.kind, label: info.label, state: "open", ...(info.kind === "serial" ? { serial: { baud: 115200, data_bits: 8, parity: "none", stop_bits: "one" } } : {}) };
   }

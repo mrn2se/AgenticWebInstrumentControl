@@ -320,7 +320,7 @@ impl Decoder for I2cDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::render_i2c;
+    use crate::terminal::{render_lines, TextProtocol};
     use crate::test_util::{assert_all_split_points, assert_same_result, build_plan};
     use proptest::proptest;
 
@@ -463,7 +463,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            render_i2c(&anns),
+            render_lines(TextProtocol::I2c, &anns),
             vec!["S 0x50 W A 0x01 A 0x02 A P".to_string()]
         );
     }
@@ -517,7 +517,7 @@ mod tests {
         // The first transaction's tail yields only its (real) STOP.
         assert_eq!(anns[0].kind, AnnotationKind::Stop);
         assert_eq!(
-            render_i2c(&anns[1..]),
+            render_lines(TextProtocol::I2c, &anns[1..]),
             vec!["S 0x3C W A 0x55 A P".to_string()]
         );
     }
@@ -567,7 +567,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            render_i2c(&anns),
+            render_lines(TextProtocol::I2c, &anns),
             vec!["S 0x48 W A 0x01 A Sr 0x48 R A 0x9C N P".to_string()]
         );
     }

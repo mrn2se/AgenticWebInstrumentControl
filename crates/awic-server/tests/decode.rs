@@ -421,3 +421,66 @@ async fn decode_terminal_session_receives_decoded_text_while_a_recording_runs() 
     })
     .await;
 }
+
+/// Opened on a device instead, a session waits for a recording, detects the
+/// speed, and goes on with the next recording after a stop.
+#[tokio::test]
+async fn decode_terminal_session_on_a_device_outlives_its_recordings() {
+    let (url, _server) = spawn_server("").await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url)
+        .await
+        .expect("connect");
+    let decode = |extra: serde_json::Value| {
+        let mut decode = json!({
+            "decoder": "uart", "channels": uart_channels(5),
+            "options": [{ "id": "baud", "value": "auto" }]
+        });
+        decode
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({ "op": "term.open", "source": "decode", "decode": decode })
+    };
+    let opened = ok_request(&mut ws, 1, decode(json!({ "device": digital_device() }))).await;
+    assert_eq!(opened["label"], "UART D5");
+    let session = opened["session"].as_u64().unwrap();
+    let is = |state: &'static str| {
+        move |v: &serde_json::Value| v["session"].as_u64() == Some(session) && v["state"] == state
+    };
+    wait_for_event(&mut ws, "term.state", is("waiting")).await;
+
+    for round in 0..2 {
+        let start = ok_request(
+            &mut ws,
+            10 + round,
+            json!({
+                "op": "rec.start", "device": digital_device(),
+                "cfg": { "rate_hz": 1_000_000, "channels": [5], "samples": 0, "continuous": true }
+            }),
+        )
+        .await;
+        let text = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut collected = String::new();
+            while !collected.contains("AWIC") {
+                if let ClientMessage::Binary(bytes) = ws.next().await.unwrap().unwrap() {
+                    if let Ok(header) = decode_header(&bytes) {
+                        if u64::from(header.session_id) == session {
+                            collected.push_str(&String::from_utf8_lossy(&bytes[HEADER_LEN..]));
+                        }
+                    }
+                }
+            }
+            collected
+        })
+        .await
+        .expect("no decoded text");
+        assert!(text.contains("[detected "), "{text:?}");
+        let _ = ok_request(
+            &mut ws,
+            20 + round,
+            json!({ "op": "rec.stop", "rec": start["rec"] }),
+        )
+        .await;
+        wait_for_event(&mut ws, "term.state", is("waiting")).await;
+    }
+}

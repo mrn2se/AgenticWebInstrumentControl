@@ -1699,7 +1699,7 @@ uses), with several sessions side by side as sub-tabs. A session is opened on a 
 | `serial` | a detected UART (§11.2.1) — bidirectional |
 | `scpi` | an interactive console on AWIC's own SCPI engine (§9) — the same parser as port 5025, with line editing and history in the browser |
 | `log` | the server's log, formatted, with the last 1000 lines replayed on open; includes every mutation with its origin (§12), so the bench can see what an agent just did |
-| `decode` | live protocol-decoder output (§6) on a recording's channels: UART bytes as text, I²C, SPI, CAN and 1-Wire transactions as one line each (CAN candump-style, 1-Wire one line per reset) |
+| `decode` | live protocol-decoder output (§6) on a recording's channels: UART bytes as text, I²C, SPI, CAN and 1-Wire transactions as one line each (CAN candump-style, 1-Wire one line per reset); see "Live decode" below |
 
 ```jsonc
 { "op": "term.sources" }
@@ -1720,6 +1720,31 @@ Output arrives as terminal frames (§3.5). Serial sessions are **shared per port
 that is already open joins the existing session, so two browser tabs or a browser and an agent see
 the same byte stream instead of stealing it from each other. Every session keeps a 64 KiB
 scrollback server-side, replayed on join.
+
+**Live decode.** The `decode` source is opened with a decoder configuration as `rec.decode` takes
+one (§6), and either a `device` or a `rec`:
+
+```jsonc
+{ "op": "term.open", "source": "decode", "decode": { "device": "3-4.3", "decoder": "uart",
+    "channels": [{ "role": "rx", "channel": 0 }], "options": [{ "id": "baud", "value": "auto" }],
+    "diagnostics": true } }
+```
+
+- With `device` the session follows whatever live recording that device has: it is `waiting` while
+  there is none and goes on with the next one after a stop. With `rec` it ends with that recording.
+  Either way it starts at the newest data, not at the recording's beginning.
+- A rate of `"auto"` (UART `baud`, CAN `bitrate`) is detected from the line. What arrived meanwhile
+  is kept and decoded once the rate is known, and a later change of speed is followed; the line of
+  text being sent at that moment is misread.
+- `diagnostics` (default on) shows what is wrong in colour. Red: UART `<FE>` (framing), `<PE>`
+  (parity), `<BREAK>` and `<ERR>` (false start bit), repeats counted as `×n`; bytes read at a speed
+  the line does not have (control codes escaped); an I²C address or written byte nobody acknowledged
+  (not the NACK that ends a read); SPI words cut off by CS; CAN frames without ACK or with a bad CRC
+  and error frames; 1-Wire resets nobody answered and bad ROM CRCs. Yellow: remarks such as
+  `[speed mismatch: set to 115200 baud, the line looks like 9600]`, frames that do not fit although
+  the speed does (data bits, parity, invert), and a line that rests at the wrong level. A mismatch is
+  reported once at least a tenth of the last 32 frames are bad and the pulse widths fit another rate.
+- Without `diagnostics` there are no colours and no remarks, and UART is the received bytes alone.
 
 ### 11.2.1 Serial ports
 

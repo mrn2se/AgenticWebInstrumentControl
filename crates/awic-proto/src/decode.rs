@@ -437,18 +437,30 @@ pub struct RecDecodeResult {
     pub note: Option<String>,
 }
 
-/// What the `decode` terminal source (SPEC §11.2) is opened with: a
-/// recording plus a decoder configuration, exactly as `capture.decode`/
-/// `rec.decode` take one, so the three surfaces (graph, terminal, MCP) share
-/// one notion of "a decoder instance".
+/// What the `decode` terminal source (SPEC §11.2) is opened with: where the
+/// signal comes from - exactly one of `rec` and `device` - plus a decoder
+/// configuration, exactly as `capture.decode`/`rec.decode` take one, so the
+/// three surfaces (graph, terminal, MCP) share one notion of "a decoder
+/// instance". A rate given as `"auto"` is detected from the line, and
+/// followed when it changes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "types.ts")]
 pub struct DecodeOpenSpec {
-    pub rec: u16,
+    /// One live recording: the session ends with it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rec: Option<u16>,
+    /// Whatever live recording this device has: the session waits for one,
+    /// and goes on with the next after it stops.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub device: Option<String>,
     pub decoder: DecoderId,
     pub channels: Vec<ChannelMapping>,
     #[serde(default)]
     pub options: Vec<OptionSetting>,
+    /// Shows what is wrong in colour, with remarks on the speed (default
+    /// true); without it, the decoded text alone.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub diagnostics: Option<bool>,
 }
 
 #[cfg(test)]
