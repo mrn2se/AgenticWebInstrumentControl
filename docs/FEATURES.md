@@ -213,9 +213,10 @@ test points, for trying AWIC, and for demos, with no hardware (crate `awic-sim`)
   on triggered captures, labels that stay readable over traces, a hint on the empty plot. A new
   Single capture is always fitted into view; Live zooming keeps the old traces until new data
   arrives.
-- An analog trigger's level is halfway up the signal last captured until one is set.
-- Decode works on analog captures and recordings, with the decoded bytes under the waveform.
-- Live lists the recordings on the server, with their size, and deletes ended ones.
+- An analog trigger's level is halfway up the signal last captured until one is set (1.5 V before any).
+- Decode works on analog captures and recordings, with the decoded bytes under the waveform
+  (WebGL2 renderer).
+- Live lists the recordings on the server, with device and size, and deletes ended ones.
 - Measurements grouped per capture with time, rate and length; earlier captures marked; SI
   prefixes and no more digits than the converter resolves.
 - Decode panel: one row per transaction with its address and bytes; a click shows that transaction

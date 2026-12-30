@@ -103,7 +103,7 @@ export interface AnnotationBox {
   readonly label: string;
 }
 
-/** One digital channel's decoded annotations, drawn under that channel's lane. */
+/** One channel's decoded annotations, drawn under that channel's lane. */
 export interface AnnotationLane {
   readonly channel: number;
   readonly boxes: readonly AnnotationBox[];
@@ -163,7 +163,7 @@ export interface WaveformRenderer {
   setLayout(layout: Layout): void;
   setTraces(traces: TraceSet): void;
   /**
-   * Decoded protocol annotations to draw under each digital channel's lane
+   * Decoded protocol annotations to draw under each channel's trace
    * (SPEC §6, T21). Optional to implement meaningfully: a backend that
    * doesn't support annotation lanes (`plotly`, `uplot`) still exposes the
    * method — a no-op — so the graph module never needs to check which

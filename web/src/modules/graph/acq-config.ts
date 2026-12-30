@@ -79,9 +79,11 @@ const MIN_SWING_OF_RANGE = 0.05;
  * line never crosses, so the trigger never fired.
  */
 export function defaultTriggerLevel(rangeV: number, seen: { readonly min: number; readonly max: number } | null): number {
-  if (seen && seen.max - seen.min >= MIN_SWING_OF_RANGE * rangeV) {
-    const digits = seen.max - seen.min >= 1 ? 1 : 2;
-    return Number(((seen.min + seen.max) / 2).toFixed(digits));
+  if (seen) {
+    // Only the part the range can read: a level beyond it is never crossed.
+    const min = Math.max(seen.min, -rangeV);
+    const max = Math.min(seen.max, rangeV);
+    if (max - min >= MIN_SWING_OF_RANGE * rangeV) return Number(((min + max) / 2).toFixed(max - min >= 1 ? 1 : 2));
   }
   return rangeV > LOGIC_LEVEL_V ? LOGIC_LEVEL_V : Number((rangeV / 2).toFixed(2));
 }

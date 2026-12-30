@@ -59,6 +59,19 @@ export function formatRecordingStatus(summary: RecordingSummary, list: RecListRe
 /** No recording yet (before the first `rec.start`/attach) — a distinct, honest message rather than blank text. */
 export const NO_RECORDING_STATUS = "not recording";
 
+/** Too soon after the first click to be a decision: a double-click must not delete. */
+const MIN_CONFIRM_MS = 500;
+
+/** What a click on a recording's Delete does, `armed` being the one clicked before (`atMs` on the same clock as `nowMs`). */
+export function deleteClickAction(
+  armed: { readonly rec: number; readonly atMs: number } | null,
+  rec: number,
+  nowMs: number,
+): "arm" | "ignore" | "delete" {
+  if (armed?.rec !== rec) return "arm";
+  return nowMs - armed.atMs < MIN_CONFIRM_MS ? "ignore" : "delete";
+}
+
 /** One line about a recording the server keeps, e.g. `#3 · 12.3 s · 114.0 MB · stopped`. */
 export function storedRecordingLine(summary: RecordingSummary): string {
   return [`#${summary.rec}`, formatSeconds(retainedSeconds(summary)), formatBytes(summary.bytes), summary.state].join(" · ");

@@ -465,6 +465,7 @@ export class DemoServer {
           name: rec.analog ? `CH${channel + 1}` : `D${channel}`,
           calibration: rec.calibration[i]!,
         })),
+        started_ms: Math.round(rec.startedMs),
         first_sample: 0,
         head_sample: head,
         bytes,
@@ -784,12 +785,15 @@ interface ParsedPattern {
 
 function parsePattern(pattern: string, rec: Recording): ParsedPattern {
   const help = rec.analog
-    ? `The demo understands an edge with a level, e.g. "CH1 rising 1V". The real server has the whole pattern language: pulses, bit sequences, clocked data.`
+    ? `The demo understands an edge or a level, e.g. "CH1 rising 1V" or "CH1 >1V". The real server has the whole pattern language: pulses, bit sequences, clocked data.`
     : `The demo understands one channel and an edge, e.g. "D0 falling". The real server has the whole pattern language: pulses, bit sequences, clocked data.`;
   const invalid = (): DemoError => new DemoError("invalid_pattern", help);
   const tokens = pattern.trim().toLowerCase().split(/\s+/);
   if (rec.analog) {
     const m = /^ch(\d)$/.exec(tokens[0] ?? "");
+    // A level (">1.5V") matches where the signal gets there, i.e. on its edge.
+    const beyond = /^([<>])(.+)$/.exec(tokens.slice(1).join(""));
+    if (beyond) tokens.splice(1, tokens.length, beyond[1] === ">" ? "rising" : "falling", beyond[2]!);
     const level = /^(-?\d+(?:\.\d+)?)v$/.exec(tokens[2] ?? "");
     if (!m || !level || (tokens[1] !== "rising" && tokens[1] !== "falling") || tokens.length !== 3) throw invalid();
     const channel = Number(m[1]) - 1;

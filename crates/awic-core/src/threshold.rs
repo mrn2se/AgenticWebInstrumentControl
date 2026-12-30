@@ -207,14 +207,17 @@ fn not_analog() -> CoreError {
 
 /// The source's samples in volts, and the voltage of one ADC code on it.
 fn source_volts(capture: &Capture, source: AnalogSource) -> Result<(Vec<f64>, f64)> {
-    let plus = volts(capture, source.channel)?;
+    let mut plus = volts(capture, source.channel)?;
     let step = code_step(capture, source.channel);
     let Some(minus) = source.minus else {
         return Ok((plus, step));
     };
     let minus_v = volts(capture, minus)?;
-    let diff = plus.iter().zip(&minus_v).map(|(a, b)| a - b).collect();
-    Ok((diff, step + code_step(capture, minus)))
+    plus.truncate(minus_v.len());
+    for (a, b) in plus.iter_mut().zip(&minus_v) {
+        *a -= b;
+    }
+    Ok((plus, step + code_step(capture, minus)))
 }
 
 /// Turns the analog capture into the transitions a digital one holds: bit k

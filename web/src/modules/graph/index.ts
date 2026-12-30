@@ -64,7 +64,7 @@ import {
   type CaptureInfo,
   type MeasurementStatus,
 } from "./measurements";
-import { pickRecordingToAttach, startedItsOwnRecording } from "./live-attach";
+import { pickRecordingToAttach, recordingWasReplaced, startedItsOwnRecording } from "./live-attach";
 import {
   columnsForWidth,
   debounce,
@@ -79,7 +79,7 @@ import {
   type LiveViewState,
 } from "./live-state";
 import { analogExtremes, viewFrameToTraces, tracesTimeBounds } from "./view-traces";
-import { formatBytes, formatRecordingStatus, headSeconds, NO_RECORDING_STATUS, storedRecordingLine } from "./recording-status";
+import { deleteClickAction, formatBytes, formatRecordingStatus, headSeconds, NO_RECORDING_STATUS, storedRecordingLine } from "./recording-status";
 import {
   formatMatchTimestamp,
   formatWaitOutcome,
@@ -131,8 +131,24 @@ const LABEL = "flex items-center gap-1.5 text-sm text-awic-fg-muted";
 const HINT = "text-xs text-awic-fg-muted";
 /** Long enough to see the rhythm of a bus or a UART line, not just one burst of it. */
 const DEFAULT_FOLLOW_WINDOW_S = 0.2;
+const TRIGGER_LEVEL_HINT =
+  " Until you set a level it is halfway up the signal last captured, or a usual logic level when there was none; empty the field to go back to that.";
 /** How long a clicked Delete waits for its second click. */
 const DELETE_CONFIRM_MS = 4000;
+
+/** One row of the recordings list, changed in place by `renderStoredRecordings`. */
+interface StoredRecordingRow {
+  readonly el: HTMLElement;
+  readonly line: HTMLElement;
+  readonly device: HTMLElement;
+  readonly shown: HTMLElement;
+  readonly button: HTMLButtonElement;
+}
+
+/** Sets a text only when it changed: the list is drawn every second. */
+function setText(el: HTMLElement, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+}
 const POPOVER_PANEL =
   "absolute left-0 top-full z-10 mt-1 flex min-w-[16rem] flex-col gap-2 rounded-lg border border-awic-border bg-awic-bg-raised p-3 shadow-lg";
 const POPOVER_ROW = "flex flex-wrap items-center gap-2 text-sm";
@@ -248,6 +264,8 @@ class GraphModule extends AwicModule {
   private storedSectionEl!: HTMLElement;
   private storedMemoryEl!: HTMLElement;
   private storedRecordingsEl!: HTMLElement;
+  private storedTitleEl!: HTMLElement;
+  private storedStatusEl!: HTMLElement;
   private searchButtonEl!: HTMLButtonElement;
   private searchErrorEl!: HTMLElement;
   private searchResultsEl!: HTMLElement;
@@ -291,9 +309,14 @@ class GraphModule extends AwicModule {
   /** The user typed a trigger level; until then it follows the signal (`updateDefaultTriggerLevel`). */
   private triggerLevelSet = false;
   /** The recording whose Delete was clicked once, and the timer that forgets it. */
-  private deleteArmed: { readonly rec: number; readonly timer: ReturnType<typeof setTimeout> } | null = null;
-  /** What `renderStoredRecordings` last built its rows from. */
-  private storedBuiltFrom = "";
+  private deleteArmed: { readonly rec: number; readonly atMs: number; readonly timer: ReturnType<typeof setTimeout> } | null = null;
+  /** The rows of `renderStoredRecordings`, by recording number. */
+  private readonly storedRows = new Map<number, StoredRecordingRow>();
+  /** When the recording in `liveRecId` started, which its number alone does not say (`recordingWasReplaced`). */
+  private liveRecStartedMs: number | null = null;
+  /** Counts pattern searches and waits, so a late answer never replaces a newer one. */
+  private searchRequest = 0;
+  private waitRequest = 0;
 
   // --- Live mode (SPEC §5.5) ----------------------------------------------
   private liveRecId: number | null = null;
@@ -576,18 +599,19 @@ class GraphModule extends AwicModule {
                 <input id="search-pattern" type="text" placeholder="pattern" class="min-w-0 flex-1 ${SELECT}" />
                 <button id="search-btn" type="button" class="${BUTTON_BASE} ${BUTTON_NEUTRAL}">Search</button>
               </div>
-              <p id="search-error" class="mb-2 text-xs text-awic-danger empty:hidden"></p>
+              <p id="search-error" role="alert" class="mb-2 text-xs text-awic-danger empty:hidden"></p>
               <div id="search-results" class="mb-3 flex flex-col gap-1"></div>
               <div class="mb-1 flex flex-wrap items-center gap-2">
                 <label class="${LABEL}">Timeout (s) <input id="wait-timeout" type="number" min="1" step="1" value="10" class="${NUMBER_INPUT}" /></label>
                 <button id="wait-btn" type="button" class="${BUTTON_BASE} ${BUTTON_NEUTRAL}">Wait for pattern</button>
               </div>
-              <p id="wait-status" class="${HINT}"></p>
+              <p id="wait-status" role="status" class="${HINT}"></p>
             </section>
             <section id="stored-section" hidden class="mt-4">
-              <h3 class="${SIDE_SECTION_TITLE}">Recordings on the server</h3>
+              <h3 id="stored-title" tabindex="-1" class="${SIDE_SECTION_TITLE}">Recordings on the server</h3>
               <p id="stored-memory" class="${HINT} mb-2"></p>
-              <div id="stored-recordings" class="flex flex-col gap-1"></div>
+              <div id="stored-recordings" class="flex flex-col gap-2"></div>
+              <p id="stored-status" role="status" class="${HINT} mt-2 empty:hidden"></p>
             </section>
             <section id="decode-section" class="mt-4">
               <h3 class="${SIDE_SECTION_TITLE}">Decode</h3>
@@ -602,7 +626,7 @@ class GraphModule extends AwicModule {
               <div id="decode-roles" class="mb-2 flex flex-col gap-1"></div>
               <div id="decode-options" class="mb-2 flex flex-col gap-1"></div>
               <button id="decode-apply" type="button" class="${BUTTON_BASE} ${BUTTON_NEUTRAL}">Decode</button>
-              <p id="decode-error" class="mt-2 text-xs text-awic-danger empty:hidden"></p>
+              <p id="decode-error" role="alert" class="mt-2 text-xs text-awic-danger empty:hidden"></p>
               <p id="decode-note" class="mt-2 text-xs empty:hidden"></p>
               <p id="decode-start-hint" class="${HINT} mt-2 empty:hidden"></p>
               <div id="decode-summary" hidden class="mt-2 flex flex-col gap-1">
@@ -683,6 +707,8 @@ class GraphModule extends AwicModule {
     this.storedSectionEl = this.requireEl("#stored-section");
     this.storedMemoryEl = this.requireEl("#stored-memory");
     this.storedRecordingsEl = this.requireEl("#stored-recordings");
+    this.storedTitleEl = this.requireEl("#stored-title");
+    this.storedStatusEl = this.requireEl("#stored-status");
     this.searchButtonEl = this.requireEl("#search-btn");
     this.searchErrorEl = this.requireEl("#search-error");
     this.searchResultsEl = this.requireEl("#search-results");
@@ -840,7 +866,7 @@ class GraphModule extends AwicModule {
       if (this.mode === "live" && this.liveViewId !== null) this.viewportDebouncer.call(undefined);
     });
     this.plotResizeObserver.observe(this.plotEl);
-    if (this.liveRecId !== null) this.startLiveListPolling();
+    this.updateLiveListPolling();
     this.mountRenderer();
     this.restorePlot();
     // `decode.list` is static (no server state to go stale), but the very
@@ -1108,7 +1134,7 @@ class GraphModule extends AwicModule {
     if (this.triggerLevelSet) return;
     const state = this.channelState.find((c) => c.control.channel === this.triggerForm.channel);
     const analog = state !== undefined && isAnalogControl(state.control);
-    const seen = this.captureIsOfSelectedDevice() ? analogExtremes(this.streamTraces.snapshot(), this.triggerForm.channel) : null;
+    const seen = this.captureIsOfSelectedDevice() ? analogExtremes(this.streamTraces.current(), this.triggerForm.channel) : null;
     const level = analog ? defaultTriggerLevel(state.rangeV, seen) : 0;
     this.triggerForm = { ...this.triggerForm, level };
     this.triggerLevelEl.value = String(level);
@@ -1153,6 +1179,7 @@ class GraphModule extends AwicModule {
     this.searchSectionEl.hidden = mode !== "live";
     this.renderSearchExamples();
     this.renderStoredRecordings();
+    this.updateLiveListPolling();
     if (mode === "live") void this.refreshLiveList();
     this.renderChannelControls(); // Measure buttons only show in Single mode
     this.refreshImageControls();
@@ -1262,7 +1289,7 @@ class GraphModule extends AwicModule {
     this.captureSamplesEl.textContent = `${this.currentSamples().toLocaleString("en-US")} samples per channel`;
     if (this.mode === "single") {
       const samples = this.currentSamples();
-      this.triggerHintEl.textContent = `Trigger lands at the capture midpoint (sample ${triggerSampleIndex(samples)} of ${samples}). Until you set a level it is halfway up the signal last captured; empty the field to go back to that.`;
+      this.triggerHintEl.textContent = `Trigger lands at the capture midpoint (sample ${triggerSampleIndex(samples)} of ${samples}).${this.schema.channels.some(isAnalogControl) ? TRIGGER_LEVEL_HINT : ""}`;
     } else {
       this.triggerHintEl.textContent = "";
     }
@@ -1453,6 +1480,8 @@ class GraphModule extends AwicModule {
       // capture's frames would be joined onto the old one's.
       this.cancelStreamDraw();
       this.streamTracesFor = null;
+      // Another device's signal says nothing about this one's trigger level.
+      if (this.captureDevice !== device) this.streamTraces = new TraceAccumulator();
       this.acqState = applyStarting(this.acqState);
       const started = await this.ctx.ws.send("acq.start", { device });
       this.captureInfos.set(started.capture, {
@@ -1833,6 +1862,7 @@ class GraphModule extends AwicModule {
       }
 
       this.liveRecId = recId;
+      this.liveRecStartedMs = this.liveRecordings.find((r) => r.rec === recId)?.started_ms ?? null;
       this.liveFrameHeadSeconds = 0;
       // `pickRecordingToAttach` is an `Array.find`, so "nothing to attach to" is
       // `undefined`, not `null`: `existing === null` was false either way and
@@ -1882,8 +1912,9 @@ class GraphModule extends AwicModule {
     const rec = this.liveRecId;
     if (rec === null) return;
     const fresh = await this.ctx.ws.send("rec.list", {});
+    if (recordingWasReplaced(fresh.recordings, rec, this.liveRecStartedMs)) this.applyRecList(fresh);
+    if (this.liveRecId === null) return;
     if (fresh.recordings.some((r) => r.rec === rec && r.state === "recording")) return;
-    this.stopLiveListPolling();
     if (this.liveViewId !== null) {
       const view = this.liveViewId;
       this.liveViewId = null;
@@ -1900,8 +1931,14 @@ class GraphModule extends AwicModule {
         // Already gone, or held by something else: leave it listed.
       }
     }
+    this.forgetLiveRecording();
+  }
+
+  private forgetLiveRecording(): void {
     this.liveRecStartedHere = false;
     this.liveRecId = null;
+    this.liveRecStartedMs = null;
+    this.updateLiveListPolling();
   }
 
   /**
@@ -1956,6 +1993,12 @@ class GraphModule extends AwicModule {
     this.liveListTimer = setInterval(() => void this.refreshLiveList(), 1000);
   }
 
+  /** Polls while Live shows the list, which other clients change too, or while this tab has a recording open. */
+  private updateLiveListPolling(): void {
+    if (this.mode === "live" || this.liveRecId !== null) this.startLiveListPolling();
+    else this.stopLiveListPolling();
+  }
+
   private stopLiveListPolling(): void {
     if (this.liveListTimer !== null) {
       clearInterval(this.liveListTimer);
@@ -1980,6 +2023,10 @@ class GraphModule extends AwicModule {
   private applyRecList(list: RecListResult): void {
     this.liveList = list;
     this.liveRecordings = list.recordings;
+    if (this.liveRecId !== null && recordingWasReplaced(list.recordings, this.liveRecId, this.liveRecStartedMs)) {
+      this.liveViewId = null; // it went with the server that had it
+      this.forgetLiveRecording();
+    }
     this.renderStoredRecordings();
   }
 
@@ -1990,67 +2037,90 @@ class GraphModule extends AwicModule {
    */
   private renderStoredRecordings(): void {
     const list = this.liveList;
-    this.storedSectionEl.hidden = this.mode !== "live" || list === null || list.recordings.length === 0;
+    this.storedSectionEl.hidden = this.mode !== "live" || list === null;
     if (list === null || this.storedSectionEl.hidden) return;
-    this.storedMemoryEl.textContent = `${formatBytes(list.used_bytes)} of ${list.budget_mb} MB used.`;
-    // The list is polled every second: rows are rebuilt only when their
-    // buttons change, so a click never lands on a button just replaced.
-    const armed = this.deleteArmed?.rec ?? null;
-    const builtFrom = JSON.stringify([list.recordings.map((r) => [r.rec, r.state, r.rec === this.liveRecId]), armed]);
-    if (builtFrom !== this.storedBuiltFrom) {
-      this.storedBuiltFrom = builtFrom;
-      this.storedRecordingsEl.replaceChildren(...list.recordings.map((r) => this.buildStoredRecordingRow(r, r.rec === armed)));
+    setText(
+      this.storedMemoryEl,
+      list.recordings.length === 0 ? "None." : `${formatBytes(list.used_bytes)} of ${list.budget_mb} MB used.`,
+    );
+    // The list is polled every second. Rows are kept and changed in place, so
+    // neither the keyboard focus nor a click ever meets a button just replaced.
+    const present = new Set(list.recordings.map((r) => r.rec));
+    for (const [rec, row] of this.storedRows) {
+      if (present.has(rec)) continue;
+      const hadFocus = row.el.contains(document.activeElement);
+      row.el.remove();
+      this.storedRows.delete(rec);
+      if (hadFocus) this.storedTitleEl.focus();
     }
-    list.recordings.forEach((r, i) => {
-      const line = this.storedRecordingsEl.children[i]?.querySelector("span");
-      if (!line) return;
-      line.textContent = storedRecordingLine(r);
-      line.title = `Recording ${r.rec} of ${this.devices.find((d) => d.id === r.device)?.label ?? r.device}: ${r.channels.map((c) => c.name).join(", ")}`;
+    for (const recording of list.recordings) {
+      let row = this.storedRows.get(recording.rec);
+      if (!row) {
+        row = this.buildStoredRecordingRow(recording.rec);
+        this.storedRows.set(recording.rec, row);
+        this.storedRecordingsEl.appendChild(row.el);
+      }
+      const armed = this.deleteArmed?.rec === recording.rec;
+      const onScreen = recording.rec === this.liveRecId;
+      const device = this.devices.find((d) => d.id === recording.device)?.label ?? recording.device;
+      setText(row.line, storedRecordingLine(recording));
+      setText(row.device, `${device}: ${recording.channels.map((c) => c.name).join(", ")}`);
+      row.shown.hidden = !onScreen;
+      row.button.hidden = onScreen || recording.state === "recording";
+      setText(row.button, armed ? "Delete for everyone?" : "Delete");
+      row.button.classList.toggle("text-awic-danger", armed);
+      row.button.setAttribute("aria-label", `${row.button.textContent} Recording ${recording.rec} of ${device}`);
+    }
+  }
+
+  private buildStoredRecordingRow(rec: number): StoredRecordingRow {
+    const el = document.createElement("div");
+    el.className = "flex items-center gap-2 text-xs";
+    const text = document.createElement("div");
+    text.className = "min-w-0 flex-1";
+    const line = document.createElement("div");
+    const device = document.createElement("div");
+    device.className = `${HINT} break-words`;
+    text.append(line, device);
+    const shown = document.createElement("em");
+    shown.className = `${HINT} shrink-0`;
+    shown.textContent = "on screen";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `${BUTTON_BASE} ${BUTTON_NEUTRAL} shrink-0 text-xs`;
+    // Enter held down repeats its click, which would confirm by itself.
+    button.addEventListener("keydown", (e) => {
+      if (e.repeat) e.preventDefault();
     });
+    button.addEventListener("click", () => void this.onDeleteRecordingClick(rec));
+    el.append(text, shown, button);
+    return { el, line, device, shown, button };
   }
 
-  private buildStoredRecordingRow(recording: RecordingSummary, armed: boolean): HTMLElement {
-    const row = document.createElement("div");
-    row.className = "flex items-center gap-2 text-xs";
-    const line = document.createElement("span");
-    line.className = "min-w-0 flex-1 truncate";
-    row.appendChild(line);
-    if (recording.rec === this.liveRecId) {
-      const shown = document.createElement("em");
-      shown.className = HINT;
-      shown.textContent = "on screen";
-      row.appendChild(shown);
-    } else if (recording.state !== "recording") {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `${BUTTON_BASE} ${BUTTON_NEUTRAL} text-xs ${armed ? "text-awic-danger" : ""}`;
-      button.textContent = armed ? "Really delete?" : "Delete";
-      button.setAttribute("aria-label", `${button.textContent} recording ${recording.rec}`);
-      button.addEventListener("click", () => void this.onDeleteRecordingClick(recording.rec));
-      row.appendChild(button);
-    }
-    return row;
-  }
-
-  /** Deleting cannot be undone, so it takes a second click within a few seconds. */
+  /** Deleting cannot be undone and is for every client, so it takes a second, separate click within a few seconds. */
   private async onDeleteRecordingClick(rec: number): Promise<void> {
-    const confirmed = this.deleteArmed?.rec === rec;
+    const action = deleteClickAction(this.deleteArmed, rec, performance.now());
+    if (action === "ignore") return;
     this.disarmDelete();
-    if (!confirmed) {
+    if (action === "arm") {
       this.deleteArmed = {
         rec,
+        atMs: performance.now(),
         timer: setTimeout(() => {
           this.disarmDelete();
+          this.storedStatusEl.textContent = "";
           this.renderStoredRecordings();
         }, DELETE_CONFIRM_MS),
       };
+      this.storedStatusEl.textContent = `Click again to delete recording ${rec}. Other tabs or agents may be using it.`;
       this.renderStoredRecordings();
       return;
     }
     try {
-      await this.ctx.ws.send("rec.delete", { rec });
-    } catch {
-      // Surfaced centrally via ws.errors.
+      await this.ctx.ws.send("rec.delete", { rec }, { quiet: true });
+      this.storedStatusEl.textContent = `Recording ${rec} deleted.`;
+    } catch (err) {
+      this.storedStatusEl.textContent = `Recording ${rec} was not deleted: ${err instanceof Error ? err.message : String(err)}`;
     }
     await this.refreshLiveList();
   }
@@ -2327,10 +2397,13 @@ class GraphModule extends AwicModule {
     const pattern = this.searchPatternEl.value.trim();
     this.searchErrorEl.textContent = "";
     if (rec === null || !pattern) return;
+    const request = ++this.searchRequest;
     try {
       const result = await this.ctx.ws.send("rec.search", { rec, pattern }, { quiet: true });
+      if (request !== this.searchRequest) return;
       this.renderSearchOutcome(searchOutcomeFromResult(result));
     } catch (err) {
+      if (request !== this.searchRequest) return;
       const outcome = searchOutcomeFromError(err);
       // Shown inline, exactly as the server worded it (SPEC §2.9.1: "an
       // agent should be able to fix its own pattern from the message
@@ -2388,6 +2461,7 @@ class GraphModule extends AwicModule {
     if (rec === null || !pattern) return;
     const timeoutSeconds = Number(this.waitTimeoutEl.value) || 10;
     const timeoutMs = Math.min(600_000, Math.max(1, Math.round(timeoutSeconds * 1000)));
+    const request = ++this.waitRequest;
     this.waitStatusEl.textContent = formatWaitOutcome({ status: "waiting" });
     try {
       // A margin over the server's own timeout so the client never gives up
@@ -2396,8 +2470,10 @@ class GraphModule extends AwicModule {
         timeoutMs: timeoutMs + 2000,
         quiet: true,
       });
+      if (request !== this.waitRequest) return;
       this.waitStatusEl.textContent = formatWaitOutcome(waitOutcomeFromResult(result));
     } catch (err) {
+      if (request !== this.waitRequest) return;
       this.waitStatusEl.textContent = formatWaitOutcome(waitOutcomeFromError(err));
     }
   }
@@ -2824,17 +2900,17 @@ class GraphModule extends AwicModule {
     }
   }
 
-  private async onDecodeApplyClick(): Promise<void> {
-    const request = ++this.decodeRequest;
+  /**
+   * `automatic`: Live decoding again after a pan or zoom. Nobody asked for
+   * that one, so if it cannot be done the last result stays.
+   */
+  private async onDecodeApplyClick(automatic = false): Promise<void> {
     const decoder = this.currentDecoderInfo();
-    this.decodeErrorEl.textContent = "";
-    this.decodeNoteEl.textContent = "";
-    this.decodeStartHintEl.textContent = "";
-    if (!decoder) return;
+    if (automatic && !decoder) return;
     // Only what the form shows: after a device change it may still hold a
     // channel, or an analog setting, that this device does not have.
     const analogChannels = this.decodeAnalogChannels();
-    const built = buildDecodeConfig(
+    const built = decoder && buildDecodeConfig(
       decoder,
       offeredBindings(this.decodeRoleBindings, this.decodeAvailableChannels()),
       this.decodeOptionInputs,
@@ -2846,6 +2922,14 @@ class GraphModule extends AwicModule {
           }
         : {},
     );
+    if (automatic && built?.status !== "valid") return;
+    const request = ++this.decodeRequest;
+    this.decodeErrorEl.textContent = "";
+    if (!automatic) {
+      this.decodeNoteEl.textContent = "";
+      this.decodeStartHintEl.textContent = "";
+    }
+    if (!built) return;
     if (built.status === "invalid") {
       this.clearDecodedFrames();
       this.decodeErrorEl.textContent = built.errors.map((e) => e.message).join("; ");
@@ -2892,7 +2976,7 @@ class GraphModule extends AwicModule {
           options: [...options],
           t0_s: range?.t0,
           t1_s: range?.t1,
-        }, { quiet: true });
+        }, { quiet: !this.sidePanelEl.hidden }); // hidden, the panel cannot say it
         if (request !== this.decodeRequest) return;
         annotations = response.annotations ?? [];
         rateHz = this.liveRateHz;
@@ -2915,8 +2999,9 @@ class GraphModule extends AwicModule {
       this.renderDecodeFrames(rateHz);
     } catch (err) {
       if (request !== this.decodeRequest) return;
-      this.clearDecodedFrames();
-      this.decodeErrorEl.textContent = err instanceof Error ? err.message : String(err);
+      const message = err instanceof Error ? err.message : String(err);
+      if (!automatic) this.clearDecodedFrames();
+      this.decodeErrorEl.textContent = automatic ? `The new view could not be decoded: ${message}` : message;
     }
   }
 
@@ -2998,7 +3083,7 @@ class GraphModule extends AwicModule {
     if (this.mode !== "live" || !this.decodeActive) return;
     const visible = this.computeVisibleRange();
     if (visible && this.decodedRange && rangeCovers(this.decodedRange, visible)) return;
-    void this.onDecodeApplyClick();
+    void this.onDecodeApplyClick(true);
   }
 
   /**

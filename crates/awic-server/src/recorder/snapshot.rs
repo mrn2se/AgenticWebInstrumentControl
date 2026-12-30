@@ -54,15 +54,37 @@ pub fn snapshot(
     })
 }
 
+/// Samples per channel copied out under one read lock. Ingest needs the write
+/// lock, and 2 s at 16 MS/s copied in one go (0.9 s) outlasted what the sink
+/// and the USB transfers in flight can hold.
+const SLICE_SAMPLES: u64 = 1024 * 1024;
+
 /// `[start, end)` of an analog recording as a capture, with the recording's
-/// calibration. `internal_error` on a digital one.
+/// calibration, copied in slices so that a running recording goes on.
+/// `internal_error` on a digital one; `range_evicted` when the range's
+/// beginning is dropped from memory meanwhile.
 pub(super) fn analog_range(
     entry: &RecordingEntry,
     id: CaptureId,
     start: u64,
     end: u64,
 ) -> Result<NewAnalogCapture, RecOpError> {
-    let raw = entry.read_rec().extract_analog(start, end)?;
+    let samples = end.saturating_sub(start);
+    if samples > awic_record::MAX_EXTRACT_SAMPLES {
+        return Err(awic_record::RecordError::ExtractTooLarge { samples }.into());
+    }
+    let end = end.min(entry.read_rec().head_sample());
+    let mut raw = Vec::new();
+    let mut cur = start;
+    loop {
+        // An empty range still asks once, for its error.
+        let next = (cur + SLICE_SAMPLES).min(end);
+        raw.extend(entry.read_rec().extract_analog(cur, next)?);
+        cur = next;
+        if cur >= end {
+            break;
+        }
+    }
     let (channel_scale, channel_offset): (Vec<f32>, Vec<f32>) = entry
         .channels
         .iter()

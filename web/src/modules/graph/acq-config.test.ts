@@ -79,6 +79,12 @@ describe("defaultTriggerLevel", () => {
     expect(defaultTriggerLevel(5, { min: 3.26, max: 3.34 })).toBe(1.5);
   });
 
+  it("stays inside a range lowered below the signal", () => {
+    expect(defaultTriggerLevel(1.25, { min: 0, max: 3.3 })).toBe(0.6);
+    expect(defaultTriggerLevel(0.5, { min: 0, max: 3.3 })).toBe(0.25);
+    expect(defaultTriggerLevel(0.5, { min: 1, max: 3.3 })).toBe(0.25);
+  });
+
   it("stays inside a range too small for a logic level", () => {
     expect(defaultTriggerLevel(1.25, null)).toBeLessThan(1.25);
     expect(defaultTriggerLevel(0.5, null)).toBe(0.25);

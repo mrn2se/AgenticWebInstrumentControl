@@ -935,8 +935,15 @@ on a running recording, *older data dropped* once the memory budget has cost its
 on a part of a Single capture that arrived as summaries (§3.2), a note says that there is no more
 detail to see. With `prefers-reduced-motion` the marks stand still.
 
-Every recording the server keeps is listed in the side panel with its size; one that has ended can be
-deleted there with two clicks, whoever started it.
+Every recording the server keeps is listed in the side panel with its device and size. One that has
+ended can be deleted there, whoever started it, with a second click that follows the first by half a
+second to four seconds; the one on this tab's own screen cannot. A recording is known by its number
+and `started_ms` together: numbers begin again at 1 when the server restarts.
+
+An analog trigger's level, until the user sets one, is halfway up the signal last captured, within
+the selected range; 1.5 V, or half of a smaller range, when there was no signal. The WebGL2 renderer
+draws decoded annotations over the lowest part of an analog lane, see-through, joining those too
+narrow to read.
 
 A pattern search box (§2.9; Enter searches) lists matches as clickable timestamps that jump the view,
 keeping its zoom up to the width of the follow window. The follow window (0.2 s unless changed)
@@ -1186,7 +1193,7 @@ its form without hardcoding; an option it does not list is refused with the ones
 used to be dropped and the decode run on the default — `baudrate` for `baud` decoded at 115200,
 B-106), `capture.decode` (optionally over `[t0_s, t1_s)` of the capture,
 seconds from its start as in `read_capture` — B-101: the window used to be accepted and ignored)
-and `rec.decode` (a recording range, streamed in 1 M-sample windows). Either window is seeded with
+and `rec.decode` (a recording range; a digital one is streamed in 1 M-sample windows). Either window is seeded with
 the lines' levels at its start, so one opened mid-frame waits for the next frame start. UART has
 no frame start to recognise but an idle line, and a busy line may never idle: characters before the
 first idle character time are decoded, preceded by one `incomplete` frame-level annotation (a note

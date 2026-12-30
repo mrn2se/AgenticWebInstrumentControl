@@ -23,7 +23,8 @@ use crate::decode::{
 /// SPEC §6).
 const WINDOW_SAMPLES: u64 = 1_000_000;
 /// The longest range of an analog recording one call decodes: thresholding
-/// holds the range as volts, 8 bytes a sample and channel (2 s at 16 MS/s).
+/// holds one line at a time as volts, 8 bytes a sample, and both sides of a
+/// differential one (2 s at 16 MS/s).
 const MAX_ANALOG_SAMPLES: u64 = 32 * 1024 * 1024;
 /// How many of the line's *own* edges are enough for `baud: "auto"` (UART)
 /// or `bitrate: "auto"` (CAN) to estimate from. Counting edges per channel
@@ -232,6 +233,111 @@ fn decode_analog(
 mod tests {
     use super::*;
     use awic_record::{Recording, RecordingKind, RecordingSpec};
+
+    /// An analog recording at 1 MHz, 8 bits, 0.1 V a code, already ended.
+    fn analog_entry(channels: u8, chunks: &[&[u8]]) -> std::sync::Arc<RecordingEntry> {
+        let manager = super::super::RecorderManager::new(
+            256,
+            awic_core::EventBus::default(),
+            std::sync::Arc::new(awic_core::CaptureStore::with_defaults()),
+        );
+        let device_id: awic_core::DeviceId = "1-1".parse().unwrap();
+        let instrument: crate::state::SharedInstrument =
+            std::sync::Arc::new(tokio::sync::Mutex::new(Box::new(
+                awic_fake::AnalogInstrument::new(awic_fake::AnalogDeviceSpec::scope_2ch_like()),
+            )));
+        let channels: Vec<_> = (0..channels)
+            .map(|channel| super::super::RecChannel {
+                channel,
+                name: format!("CH{}", channel + 1),
+                calibration: awic_core::ChannelCalibration {
+                    channel,
+                    scale: 0.1,
+                    offset: 0.0,
+                    unit: "V".into(),
+                    range_v: None,
+                },
+            })
+            .collect();
+        let entry = manager.insert(
+            "1-1".to_string(),
+            device_id,
+            1_000_000,
+            RecordingKindLocal::Analog {
+                channel_count: channels.len() as u8,
+                sample_bits: 8,
+            },
+            channels,
+            instrument,
+        );
+        for chunk in chunks {
+            entry.append(chunk).unwrap();
+        }
+        entry
+    }
+
+    fn uart_spec<'a>(
+        channels: &'a [awic_proto::ChannelMapping],
+        options: &'a [awic_proto::OptionSetting],
+    ) -> DecodeSpec<'a> {
+        DecodeSpec {
+            decoder: awic_proto::DecoderId::Uart,
+            channels,
+            options,
+            max_annotations: None,
+            max_level: None,
+            format: Some(awic_proto::DecodeFormat::Transactions),
+            max_bytes: None,
+            fold: None,
+        }
+    }
+
+    /// "Hello" on a differential pair, sent across the boundary between two of
+    /// the slices the range is copied in, read as transactions.
+    #[test]
+    fn an_analog_range_longer_than_one_slice_decodes_whole() {
+        let idle = [30u8, 0].repeat(1024 * 1024 - 300);
+        let mut line = Vec::new();
+        for &c in b"Hello" {
+            let bits = std::iter::once(0)
+                .chain((0..8).map(|i| (c >> i) & 1))
+                .chain(std::iter::once(1));
+            for b in bits {
+                line.extend((if b == 1 { [30u8, 0] } else { [0, 30] }).repeat(100));
+            }
+        }
+        let entry = analog_entry(2, &[&idle, &line, &idle]);
+        let channels = [awic_proto::ChannelMapping {
+            role: awic_proto::ChannelRole::Rx,
+            channel: 0,
+            minus: Some(1),
+        }];
+        let options = [awic_proto::OptionSetting {
+            id: "baud".into(),
+            value: awic_proto::OptionValue::Int(10_000),
+        }];
+        let out = decode(&entry, &uart_spec(&channels, &options), Some(0.5), None).unwrap();
+        let transactions = out.transactions.unwrap();
+        assert_eq!(transactions.len(), 1, "{transactions:?}");
+        assert_eq!(transactions[0].text.as_deref(), Some("Hello"));
+        let t = transactions[0].t_s;
+        assert!((t - 1.048_276).abs() < 1e-4, "counted from the start: {t}");
+        assert!(out.note.unwrap().contains("CH1-CH2"));
+    }
+
+    #[test]
+    fn an_analog_range_past_the_cap_is_refused_with_the_way_out() {
+        let chunk = vec![30u8; 1024 * 1024];
+        let entry = analog_entry(1, &[chunk.as_slice(); 33]);
+        let channels = [awic_proto::ChannelMapping {
+            role: awic_proto::ChannelRole::Rx,
+            channel: 0,
+            minus: None,
+        }];
+        let err = decode(&entry, &uart_spec(&channels, &[]), None, None).unwrap_err();
+        assert_eq!(err.code, "extract_too_large");
+        assert!(err.msg.contains("t0_s and t1_s"), "{}", err.msg);
+    }
 
     /// The ttyUSB bench: a UART line that only speaks well into the range.
     /// 20 M quiet samples at 1 MHz (past the old 16 M-sample probe), then

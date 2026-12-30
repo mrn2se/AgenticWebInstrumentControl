@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RecListResult, RecordingSummary } from "../../proto/types";
-import { formatRecordingStatus, headSeconds, retainedSeconds, storedRecordingLine } from "./recording-status";
+import { deleteClickAction, formatRecordingStatus, headSeconds, retainedSeconds, storedRecordingLine } from "./recording-status";
 
 function summary(overrides: Partial<RecordingSummary> = {}): RecordingSummary {
   return {
@@ -74,5 +74,17 @@ describe("storedRecordingLine", () => {
     expect(storedRecordingLine(summary({ rec: 3, state: "stopped", bytes: 114 * 1024 * 1024 }))).toBe(
       "#3 · 1.0 s · 114.0 MB · stopped",
     );
+  });
+});
+
+describe("deleteClickAction", () => {
+  it("deletes on a second click, but not on a double-click", () => {
+    expect(deleteClickAction(null, 3, 1000)).toBe("arm");
+    expect(deleteClickAction({ rec: 3, atMs: 1000 }, 3, 1200)).toBe("ignore");
+    expect(deleteClickAction({ rec: 3, atMs: 1000 }, 3, 1600)).toBe("delete");
+  });
+
+  it("starts over on another recording", () => {
+    expect(deleteClickAction({ rec: 3, atMs: 1000 }, 4, 1600)).toBe("arm");
   });
 });
