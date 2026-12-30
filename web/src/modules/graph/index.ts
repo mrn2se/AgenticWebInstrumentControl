@@ -103,6 +103,7 @@ import {
   AUTO_RATE,
   autoRateOptionId,
   buildDecodeConfig,
+  offeredBindings,
   decodeStatusLine,
   initialOptionInputs,
   type RawOptionValue,
@@ -1423,6 +1424,7 @@ class GraphModule extends AwicModule {
       await this.ctx.ws.send("acq.stop", { stream });
       this.acqState = applyStopped(this.acqState);
       this.renderAcqStatus();
+      this.refreshImageControls(); // the capture went with the stop
     } catch {
       // Surfaced centrally via ws.errors.
     }
@@ -2464,6 +2466,8 @@ class GraphModule extends AwicModule {
     if (!decoder) return;
     const channels = this.decodeAvailableChannels();
     const analogChannels = this.decodeAnalogChannels();
+    const bindings = offeredBindings(this.decodeRoleBindings, channels);
+    const minus = offeredBindings(this.decodeRoleMinus, analogChannels);
     const channelSelect = (
       options: readonly { readonly channel: number; readonly label: string }[],
       selected: number | undefined,
@@ -2492,7 +2496,7 @@ class GraphModule extends AwicModule {
       const roleName = document.createElement("span");
       roleName.className = "w-10 shrink-0 font-semibold uppercase";
       roleName.textContent = role;
-      const select = channelSelect(channels, this.decodeRoleBindings.get(role), (channel) => {
+      const select = channelSelect(channels, bindings.get(role), (channel) => {
         const next = new Map(this.decodeRoleBindings);
         if (channel === undefined) next.delete(role);
         else next.set(role, channel);
@@ -2507,7 +2511,7 @@ class GraphModule extends AwicModule {
         minusName.className = "shrink-0";
         minusName.textContent = "−";
         minusName.title = "Optional: decode this role as channel − this channel (CANH − CANL)";
-        const minusSelect = channelSelect(analogChannels, this.decodeRoleMinus.get(role), (channel) => {
+        const minusSelect = channelSelect(analogChannels, minus.get(role), (channel) => {
           const next = new Map(this.decodeRoleMinus);
           if (channel === undefined) next.delete(role);
           else next.set(role, channel);
@@ -2654,11 +2658,21 @@ class GraphModule extends AwicModule {
     this.decodeNoteEl.textContent = "";
     this.decodeStartHintEl.textContent = "";
     if (!decoder) return;
-    const built = buildDecodeConfig(decoder, this.decodeRoleBindings, this.decodeOptionInputs, {
-      minus: this.decodeRoleMinus,
-      thresholdMv: this.decodeThresholdMv,
-      hysteresisMv: this.decodeHysteresisMv,
-    });
+    // Only what the form shows: after a device change it may still hold a
+    // channel, or an analog setting, that this device does not have.
+    const analogChannels = this.decodeAnalogChannels();
+    const built = buildDecodeConfig(
+      decoder,
+      offeredBindings(this.decodeRoleBindings, this.decodeAvailableChannels()),
+      this.decodeOptionInputs,
+      analogChannels.length > 0
+        ? {
+            minus: offeredBindings(this.decodeRoleMinus, analogChannels),
+            thresholdMv: this.decodeThresholdMv,
+            hysteresisMv: this.decodeHysteresisMv,
+          }
+        : {},
+    );
     if (built.status === "invalid") {
       this.decodeErrorEl.textContent = built.errors.map((e) => e.message).join("; ");
       return;

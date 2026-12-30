@@ -26,6 +26,19 @@ export interface AvailableChannel {
 /** The form's current role -> channel choice; `undefined` (or absent) means "not yet bound". */
 export type RoleBindings = ReadonlyMap<ChannelRole, number | undefined>;
 
+/**
+ * The bindings whose channel is on offer now. The form keeps the others, so
+ * going back to the device they were picked on brings them back, but they
+ * must be neither shown nor sent.
+ */
+export function offeredBindings(
+  bindings: RoleBindings,
+  channels: readonly { readonly channel: number }[],
+): RoleBindings {
+  const offered = new Set(channels.map((c) => c.channel));
+  return new Map([...bindings].filter(([, channel]) => channel !== undefined && offered.has(channel)));
+}
+
 /** An option field's raw value as the DOM naturally gives it: a checkbox is a `boolean`, everything else (a text/number/select input) a `string` to be parsed per the option's declared type. */
 export type RawOptionValue = string | boolean;
 export type OptionInputs = ReadonlyMap<string, RawOptionValue>;
