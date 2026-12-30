@@ -222,23 +222,26 @@ export function tracesToPlotlyData(traceSet: TraceSet, layout: Layout): PlotlyDa
 }
 
 /**
- * Extracts a user-driven time range from a `plotly_relayout` event payload
- * (SPEC §5.3's `onViewportChange`, implemented in `plotly.ts`). Plotly names
- * the changed keys after whichever x-axis the user actually dragged
- * (`"xaxis.range[0]"`, `"xaxis2.range[0]"`, ...); with every later panel's
- * x-axis `matches`-linked to the first (`buildPlotlyLayout` above), any one
- * of them reflects the same shared viewport, so the first pair found is
- * enough. `null` for an event that isn't a range change at all (e.g. a
- * legend click, or `xaxis.autorange` with no explicit bounds).
+ * The time range on screen after a `plotly_relayout` event that changed it;
+ * `null` for one that did not (a vertical zoom, say). Every lane's x-axis is
+ * `matches`-linked to the first (`buildPlotlyLayout` below), so `drawn`, the
+ * first one's range as it is now, holds for all. The event's own values do
+ * not: a double-click or a mode bar button may name only `autorange`, or one
+ * range for the first axis and `autorange` for the others.
  */
-export function relayoutTimeRange(event: Readonly<Record<string, unknown>>): { t0: number; t1: number } | null {
-  for (const key of Object.keys(event)) {
-    if (!/^xaxis\d*\.range\[0\]$/.test(key)) continue;
-    const t0 = event[key];
-    const t1 = event[key.replace("[0]", "[1]")];
-    if (typeof t0 === "number" && typeof t1 === "number") return { t0, t1 };
-  }
-  return null;
+export function relayoutTimeRange(
+  event: Readonly<Record<string, unknown>>,
+  drawn: unknown,
+): { t0: number; t1: number } | null {
+  if (!Object.keys(event).some((key) => /^xaxis\d*\.(range|autorange)/.test(key))) return null;
+  if (!Array.isArray(drawn)) return null;
+  const [t0, t1] = drawn as unknown[];
+  return typeof t0 === "number" && typeof t1 === "number" ? { t0, t1 } : null;
+}
+
+/** Whether the event fitted the axes to the data, the lanes' vertical ones with them. */
+export function relayoutFitted(event: Readonly<Record<string, unknown>>): boolean {
+  return Object.entries(event).some(([key, value]) => value === true && /^xaxis\d*\.autorange$/.test(key));
 }
 
 /**
@@ -272,7 +275,9 @@ export function buildPlotlyLayout(
   const panels = layout.panels;
   const result: Record<string, unknown> = {
     grid: { rows: Math.max(panels.length, 1), columns: 1, pattern: "independent" },
-    showlegend: true,
+    // Each lane has its name on its axis, and a legend would widen the right
+    // margin beyond `PLOTLY_MARGIN`, which the graph's overlays rely on.
+    showlegend: false,
     // Size comes from the container (a definite CSS height), never from here:
     // a layout height would fight the container and reintroduce feedback.
     autosize: true,

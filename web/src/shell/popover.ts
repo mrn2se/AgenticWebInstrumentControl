@@ -60,6 +60,19 @@ export function isOutsideAll(target: unknown, containers: readonly ContainmentCh
   return containers.every((c) => !c.contains(target));
 }
 
+/** Space kept between a panel and the edge of the window. */
+const EDGE_PX = 8;
+
+/**
+ * How far to move a panel of `width` that would begin at `left`, so that it
+ * ends inside a window `viewportWidth` wide. One wider than the window starts
+ * at its left edge.
+ */
+export function shiftIntoView(left: number, width: number, viewportWidth: number): number {
+  const over = left + width - (viewportWidth - EDGE_PX);
+  return over <= 0 ? 0 : Math.max(-over, Math.min(0, EDGE_PX - left));
+}
+
 export interface PopoverOptions {
   /** Called after every state change, with the new `open` value — apply it (e.g. `panel.hidden = !open`) here. */
   readonly onChange: (open: boolean) => void;
@@ -93,7 +106,17 @@ export class Popover {
   ) {
     document.addEventListener("keydown", this.handleKeydown);
     document.addEventListener("pointerdown", this.handlePointerDown);
+    window.addEventListener("resize", this.place);
   }
+
+  /** The last button's panel ran out of the window on the right, where nothing scrolls. */
+  private readonly place = (): void => {
+    if (!this.open) return;
+    this.panel.style.transform = "";
+    const rect = this.panel.getBoundingClientRect();
+    const shift = shiftIntoView(rect.left, rect.width, document.documentElement.clientWidth);
+    if (shift !== 0) this.panel.style.transform = `translateX(${shift}px)`;
+  };
 
   toggle(): void {
     this.apply(nextOpenState(this.open, { type: "toggle" }));
@@ -110,10 +133,12 @@ export class Popover {
   private apply(open: boolean): void {
     this.open = open;
     this.options.onChange(open);
+    this.place();
   }
 
   destroy(): void {
     document.removeEventListener("keydown", this.handleKeydown);
     document.removeEventListener("pointerdown", this.handlePointerDown);
+    window.removeEventListener("resize", this.place);
   }
 }

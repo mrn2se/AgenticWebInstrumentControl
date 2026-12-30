@@ -1,6 +1,6 @@
-import type { PlotlyHTMLElement, PlotRelayoutEvent } from "plotly.js-dist-min";
+import type { Config, PlotlyHTMLElement, PlotRelayoutEvent } from "plotly.js-dist-min";
 import { registerRenderer } from "./registry";
-import { buildPlotlyLayout, relayoutTimeRange, tracesToPlotlyData } from "./plotly-mapping";
+import { buildPlotlyLayout, relayoutFitted, relayoutTimeRange, tracesToPlotlyData } from "./plotly-mapping";
 import type { AnnotationLane, Layout, ThemeColors, TimeRange, TraceSet, TriggerMarker, WaveformRenderer } from "./types";
 
 /**
@@ -11,6 +11,19 @@ import type { AnnotationLane, Layout, ThemeColors, TimeRange, TraceSet, TriggerM
  * or `any`/`unknown` cast needed.
  */
 type PlotlyStatic = typeof import("plotly.js-dist-min")["default"];
+
+/**
+ * A double-click fits what is loaded. Plotly's default goes back to the view
+ * it first drew: in Live mode a placeholder at 0 s, in Single perhaps the
+ * first part of a capture that was still arriving. The "Reset axes" button does
+ * the same and has no such setting, so it is left out; "Autoscale" fits.
+ */
+const PLOTLY_CONFIG: Partial<Config> = {
+  responsive: true,
+  displaylogo: false,
+  doubleClick: "autosize",
+  modeBarButtonsToRemove: ["resetScale2d"],
+};
 
 /**
  * SPEC §5.3, R-06: Plotly is the default renderer, loaded via dynamic
@@ -54,9 +67,13 @@ export class PlotlyRenderer implements WaveformRenderer {
 
   private readonly handleRelayout = (event: PlotRelayoutEvent): void => {
     if (this.suppressRelayoutEcho) return;
-    const range = relayoutTimeRange(event as Readonly<Record<string, unknown>>);
+    const drawn = (this.el as Partial<PlotlyHTMLElement> | null)?.layout?.xaxis?.range;
+    const change = event as Readonly<Record<string, unknown>>;
+    const range = relayoutTimeRange(change, drawn);
     if (!range) return;
-    this.viewport = range;
+    // A fit scales the lanes vertically too; `setViewport` gives them their own ranges back.
+    if (relayoutFitted(change)) this.setViewport(range.t0, range.t1);
+    else this.viewport = range;
     for (const cb of this.viewportListeners) cb(range.t0, range.t1);
   };
 
@@ -75,7 +92,7 @@ export class PlotlyRenderer implements WaveformRenderer {
       const plotlyLayout = buildPlotlyLayout(layout, this.viewport, this.themeColors ?? undefined);
       this.suppressRelayoutEcho = true;
       void plotly
-        .newPlot(el, data, plotlyLayout, { responsive: true, displaylogo: false })
+        .newPlot(el, data, plotlyLayout, PLOTLY_CONFIG)
         .then((graphDiv: PlotlyHTMLElement) => {
           if (token !== this.mountToken || this.el !== el) return;
           graphDiv.on("plotly_relayout", this.handleRelayout);
@@ -99,7 +116,7 @@ export class PlotlyRenderer implements WaveformRenderer {
     const plotlyLayout = buildPlotlyLayout(layout, this.viewport, this.themeColors ?? undefined);
     this.suppressRelayoutEcho = true;
     void this.plotly
-      .react(this.el, data, plotlyLayout, { responsive: true, displaylogo: false })
+      .react(this.el, data, plotlyLayout, PLOTLY_CONFIG)
       .finally(() => {
         this.suppressRelayoutEcho = false;
       });
@@ -110,7 +127,7 @@ export class PlotlyRenderer implements WaveformRenderer {
     if (!this.plotly || !this.el || !this.layout) return;
     const data = tracesToPlotlyData(traces, this.layout);
     const plotlyLayout = buildPlotlyLayout(this.layout, this.viewport, this.themeColors ?? undefined);
-    void this.plotly.react(this.el, data, plotlyLayout, { responsive: true, displaylogo: false });
+    void this.plotly.react(this.el, data, plotlyLayout, PLOTLY_CONFIG);
   }
 
   /**
