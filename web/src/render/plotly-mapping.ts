@@ -222,32 +222,26 @@ export function tracesToPlotlyData(traceSet: TraceSet, layout: Layout): PlotlyDa
 }
 
 /**
- * Extracts a user-driven time range from a `plotly_relayout` event payload
- * (SPEC §5.3's `onViewportChange`, implemented in `plotly.ts`). Plotly names
- * the changed keys after whichever x-axis the user actually dragged
- * (`"xaxis.range[0]"`, `"xaxis2.range[0]"`, ...); with every later panel's
- * x-axis `matches`-linked to the first (`buildPlotlyLayout` above), any one
- * of them reflects the same shared viewport, so the first pair found is
- * enough. A double-click names the range as one array (back to the first
- * view) or not at all (`"xaxis.autorange"`, fit everything); for the latter
- * `drawn` is the range the axis has now. `null` for an event that isn't a
- * time range change at all.
+ * The time range on screen after a `plotly_relayout` event that changed it;
+ * `null` for one that did not (a vertical zoom, say). Every lane's x-axis is
+ * `matches`-linked to the first (`buildPlotlyLayout` below), so `drawn`, the
+ * first one's range as it is now, holds for all. The event's own values do
+ * not: a double-click or a mode bar button may name only `autorange`, or one
+ * range for the first axis and `autorange` for the others.
  */
 export function relayoutTimeRange(
   event: Readonly<Record<string, unknown>>,
-  drawn?: unknown,
+  drawn: unknown,
 ): { t0: number; t1: number } | null {
-  for (const [key, value] of Object.entries(event)) {
-    const what = /^xaxis\d*\.(range\[0\]|range|autorange)$/.exec(key)?.[1];
-    if (what === undefined) continue;
-    let range: unknown = value;
-    if (what === "range[0]") range = [value, event[key.replace("[0]", "[1]")]];
-    else if (what === "autorange") range = value === true ? drawn : null;
-    if (!Array.isArray(range)) continue;
-    const [t0, t1] = range as unknown[];
-    if (typeof t0 === "number" && typeof t1 === "number") return { t0, t1 };
-  }
-  return null;
+  if (!Object.keys(event).some((key) => /^xaxis\d*\.(range|autorange)/.test(key))) return null;
+  if (!Array.isArray(drawn)) return null;
+  const [t0, t1] = drawn as unknown[];
+  return typeof t0 === "number" && typeof t1 === "number" ? { t0, t1 } : null;
+}
+
+/** Whether the event fitted the axes to the data, the lanes' vertical ones with them. */
+export function relayoutFitted(event: Readonly<Record<string, unknown>>): boolean {
+  return Object.entries(event).some(([key, value]) => value === true && /^xaxis\d*\.autorange$/.test(key));
 }
 
 /**

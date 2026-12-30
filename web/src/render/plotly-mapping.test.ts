@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PLOTLY_MARGIN, buildPlotlyLayout, panelIndex, relayoutTimeRange, tracesToPlotlyData, xAxisRef, yAxisRef } from "./plotly-mapping";
+import { PLOTLY_MARGIN, buildPlotlyLayout, panelIndex, relayoutFitted, relayoutTimeRange, tracesToPlotlyData, xAxisRef, yAxisRef } from "./plotly-mapping";
 import type { Layout, TraceSet } from "./types";
 
 describe("panelIndex / axis refs", () => {
@@ -279,30 +279,42 @@ describe("buildPlotlyLayout", () => {
 });
 
 describe("relayoutTimeRange", () => {
-  it("reads a range change off the first axis it finds", () => {
-    expect(relayoutTimeRange({ "xaxis.range[0]": 1, "xaxis.range[1]": 2 })).toEqual({ t0: 1, t1: 2 });
+  const drawn = [100.5, 100.7];
+  const range = { t0: 100.5, t1: 100.7 };
+
+  it("reports the drawn range for a zoom on any lane", () => {
+    expect(relayoutTimeRange({ "xaxis.range[0]": 100.5, "xaxis.range[1]": 100.7 }, drawn)).toEqual(range);
+    expect(relayoutTimeRange({ "xaxis2.range[0]": 100.5, "xaxis2.range[1]": 100.7 }, drawn)).toEqual(range);
+    expect(relayoutTimeRange({ "xaxis.range": [100.5, 100.7] }, drawn)).toEqual(range);
   });
 
-  it("reads a range change reported against a later panel's matched axis", () => {
-    expect(relayoutTimeRange({ "xaxis2.range[0]": 3, "xaxis2.range[1]": 4 })).toEqual({ t0: 3, t1: 4 });
+  it("reports the drawn range when everything was fitted", () => {
+    expect(relayoutTimeRange({ "xaxis.autorange": true }, drawn)).toEqual(range);
   });
 
-  it("reads the array a double-click back to the first view reports", () => {
-    expect(relayoutTimeRange({ "xaxis.range": [1, 3], "xaxis2.range": [1, 3] })).toEqual({ t0: 1, t1: 3 });
+  // Live mounts with a placeholder view, which Plotly remembered for the
+  // first axis only: a double-click then sent the user to 0 s.
+  it("does not trust a range that the other axes' autorange overrode", () => {
+    expect(relayoutTimeRange({ "xaxis.range": [0, 0.2], "xaxis2.autorange": true }, drawn)).toEqual(range);
   });
 
-  it("takes the drawn range when a double-click fits everything", () => {
-    expect(relayoutTimeRange({ "xaxis.autorange": true }, [0, 5])).toEqual({ t0: 0, t1: 5 });
-    expect(relayoutTimeRange({ "xaxis.autorange": true })).toBeNull();
-    expect(relayoutTimeRange({ "xaxis.autorange": false }, [0, 5])).toBeNull();
+  it("returns null without a numeric drawn range", () => {
+    expect(relayoutTimeRange({ "xaxis.autorange": true }, undefined)).toBeNull();
+    expect(relayoutTimeRange({ "xaxis.autorange": true }, ["a", "b"])).toBeNull();
   });
 
-  it("ignores a change of a lane's vertical range", () => {
-    expect(relayoutTimeRange({ "yaxis.range[0]": 1, "yaxis.range[1]": 2 }, [0, 5])).toBeNull();
-    expect(relayoutTimeRange({ "yaxis.autorange": true }, [0, 5])).toBeNull();
+  it("returns null for a change that is not one of time", () => {
+    expect(relayoutTimeRange({ "annotations[0].text": "x" }, drawn)).toBeNull();
+    expect(relayoutTimeRange({ "yaxis.range[0]": 1, "yaxis.range[1]": 2 }, drawn)).toBeNull();
+    expect(relayoutTimeRange({ "yaxis.autorange": true }, drawn)).toBeNull();
   });
+});
 
-  it("returns null for an unrelated relayout (e.g. a legend/annotation change)", () => {
-    expect(relayoutTimeRange({ "annotations[0].text": "x" })).toBeNull();
+describe("relayoutFitted", () => {
+  it("tells a fit to the data from a zoom", () => {
+    expect(relayoutFitted({ "xaxis2.autorange": true })).toBe(true);
+    expect(relayoutFitted({ "xaxis.autorange": false })).toBe(false);
+    expect(relayoutFitted({ "yaxis.autorange": true })).toBe(false);
+    expect(relayoutFitted({ "xaxis.range[0]": 1, "xaxis.range[1]": 2 })).toBe(false);
   });
 });
