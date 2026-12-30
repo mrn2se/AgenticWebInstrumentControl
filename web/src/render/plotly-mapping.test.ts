@@ -252,6 +252,24 @@ describe("buildPlotlyLayout", () => {
     expect(plotlyLayout["xaxis"]?.matches).toBeUndefined();
     expect(plotlyLayout["xaxis2"]?.matches).toBe("x");
   });
+
+  it("keeps every lane's vertical axis its own, and names the lane on it", () => {
+    const layout: Layout = {
+      panels: [
+        { kind: "digital", channel: 0, label: "D0", lane: 0 },
+        { kind: "digital", channel: 1, label: "D1", lane: 1 },
+        { kind: "analog", channel: 0, label: "CH1", rangeV: 5, offsetV: 0 },
+      ],
+    };
+    const plotlyLayout = buildPlotlyLayout(layout, { t0: 2, t1: 3 }) as Record<
+      string,
+      { matches?: string; range?: number[]; title?: { text: string }; showticklabels?: boolean }
+    >;
+    for (const axis of ["yaxis", "yaxis2", "yaxis3"]) expect(plotlyLayout[axis]?.matches).toBeUndefined();
+    expect(plotlyLayout["yaxis2"]?.range).toEqual(plotlyLayout["yaxis"]?.range);
+    expect(["yaxis", "yaxis2", "yaxis3"].map((a) => plotlyLayout[a]?.title?.text)).toEqual(["D0", "D1", "CH1 (V)"]);
+    expect(["xaxis", "xaxis2", "xaxis3"].map((a) => plotlyLayout[a]?.showticklabels)).toEqual([false, false, true]);
+  });
 });
 
 describe("relayoutTimeRange", () => {
