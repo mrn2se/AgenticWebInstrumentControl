@@ -53,6 +53,27 @@ export function decodeRateOf(
   return spec?.type === "int" ? { value: spec.default, detected: false } : null;
 }
 
+/** The text of the server's warning, `MAY_START_MID_FRAME` in `crates/awic-decode/src/uart.rs`; a test compares the two. */
+export const MID_FRAME_WARNING =
+  "no idle before this: the input may start mid-frame, so characters up to the first idle gap may be wrong";
+
+/** What the Decode panel says instead. */
+export const MID_FRAME_HINT =
+  "The decoded range may start in the middle of a character, so the characters before the first pause may be wrong.";
+
+/**
+ * Takes the UART decoder's mid-frame warning out of a decode result. It
+ * arrives as an `incomplete` annotation but is about the characters after it:
+ * left in, it was counted and listed as a broken frame.
+ */
+export function splitMidFrameWarning(annotations: readonly DecodedAnnotation[]): {
+  readonly startsMidFrame: boolean;
+  readonly rest: readonly DecodedAnnotation[];
+} {
+  const rest = annotations.filter((a) => !(a.kind.kind === "incomplete" && a.text === MID_FRAME_WARNING));
+  return { startsMidFrame: rest.length < annotations.length, rest };
+}
+
 export function summarizeDecode(annotations: readonly DecodedAnnotation[], rateHz: number): DecodeSummary {
   const frames = annotations.filter((a) => a.level === 0);
   const units: DecodedUnit[] = [];

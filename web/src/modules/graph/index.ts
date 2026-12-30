@@ -25,7 +25,7 @@ import {
   type RendererId,
   type WaveformRenderer,
 } from "../../render/index";
-import type { TimeRange, TriggerMarker } from "../../render/types";
+import type { AnnotationLane, TimeRange, TriggerMarker } from "../../render/types";
 import { readThemeColors } from "../../render/plotly-theme";
 import { type ChannelControl, type DeviceControlSchema, buildControlSchema, controlsFingerprint, isAnalogControl, isDigitalControl } from "./capabilities";
 import { chooseSelection } from "./device-selection";
@@ -89,7 +89,16 @@ import {
   waitOutcomeFromResult,
   type SearchOutcome,
 } from "./search-ui";
-import { type DecodeRate, decodeRateOf, summarizeDecode, summaryLine, unitsToHexDump, unitsToText } from "./decode-summary";
+import {
+  type DecodeRate,
+  decodeRateOf,
+  MID_FRAME_HINT,
+  splitMidFrameWarning,
+  summarizeDecode,
+  summaryLine,
+  unitsToHexDump,
+  unitsToText,
+} from "./decode-summary";
 import {
   AUTO_RATE,
   autoRateOptionId,
@@ -363,8 +372,11 @@ class GraphModule extends AwicModule {
   /** The sample rate of the last decode, so switching Text/Hex can redraw it. */
   private decodeSampleRateHz = 1;
   private decodeNoteEl!: HTMLElement;
+  private decodeStartHintEl!: HTMLElement;
   /** A decode has been run on what is on screen, so an empty list means "nothing found". */
   private decodeRan = false;
+  /** The decode's boxes as drawn, for a renderer built anew (a return to the tab, another renderer picked). */
+  private decodeLanes: readonly AnnotationLane[] = [];
   /** Live mode: the recording range the list on screen covers completely; `null` when it was cut short. */
   private decodedRange: { readonly t0: number; readonly t1: number } | null = null;
   private decodeSummaryEl!: HTMLElement;
@@ -566,6 +578,7 @@ class GraphModule extends AwicModule {
               <button id="decode-apply" type="button" class="${BUTTON_BASE} ${BUTTON_NEUTRAL}">Decode</button>
               <p id="decode-error" class="mt-2 text-xs text-awic-danger empty:hidden"></p>
               <p id="decode-note" class="mt-2 text-xs empty:hidden"></p>
+              <p id="decode-start-hint" class="${HINT} mt-2 empty:hidden"></p>
               <div id="decode-summary" hidden class="mt-2 flex flex-col gap-1">
                 <p id="decode-summary-line" class="text-xs font-medium"></p>
                 <div id="decode-dump-controls" class="flex items-center gap-1">
@@ -654,6 +667,7 @@ class GraphModule extends AwicModule {
     this.decodeErrorEl = this.requireEl("#decode-error");
     this.decodeFramesEl = this.requireEl("#decode-frames");
     this.decodeNoteEl = this.requireEl("#decode-note");
+    this.decodeStartHintEl = this.requireEl("#decode-start-hint");
     this.decodeSummaryEl = this.requireEl("#decode-summary");
     this.decodeSummaryLineEl = this.requireEl("#decode-summary-line");
     this.decodeDumpControlsEl = this.requireEl("#decode-dump-controls");
@@ -1015,6 +1029,7 @@ class GraphModule extends AwicModule {
 
       this.channelsEl.appendChild(row);
     }
+    this.refreshMeasureButtons();
   }
 
   private renderRateOptions(): void {
@@ -1106,6 +1121,7 @@ class GraphModule extends AwicModule {
    * nothing by itself, so it used to look lost after a visit to Single.
    */
   private restorePlot(): void {
+    this.renderer?.setAnnotations(this.decodeLanes);
     if (this.mode === "single") {
       this.showStreamTraces();
       return;
@@ -2044,6 +2060,7 @@ class GraphModule extends AwicModule {
    * without saying why gets clicked again.
    */
   private refreshImageControls(): void {
+    this.refreshMeasureButtons();
     const enabled = this.channelState.filter((c) => c.enabled);
     const wanted = enabled.map((c) => ({ channel: c.control.channel, label: c.control.label }));
     const current = this.imageChannelEl.value;
@@ -2127,6 +2144,7 @@ class GraphModule extends AwicModule {
       row.appendChild(measure);
       this.snapshotChannelsEl.appendChild(row);
     }
+    this.refreshMeasureButtons();
   }
 
   // ---------------------------------------------------------------------
@@ -2239,8 +2257,9 @@ class GraphModule extends AwicModule {
     const wrapper = document.createElement("span");
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "rounded border border-awic-border bg-awic-bg-raised px-2 py-0.5 text-xs hover:bg-awic-bg";
+    button.className = "rounded border border-awic-border bg-awic-bg-raised px-2 py-0.5 text-xs hover:bg-awic-bg disabled:cursor-not-allowed disabled:opacity-60";
     button.textContent = "Measure";
+    button.dataset.measure = "";
     button.addEventListener("click", () => {
       const capture = getCapture();
       if (!capture) return;
@@ -2271,6 +2290,18 @@ class GraphModule extends AwicModule {
     });
     wrapper.appendChild(button);
     return wrapper;
+  }
+
+  /** Measure needs a finished capture to work on; until there is one it is disabled and its tooltip says what to do first. */
+  private refreshMeasureButtons(): void {
+    const update = (container: HTMLElement, capture: string | null, reason: string): void => {
+      for (const button of container.querySelectorAll<HTMLButtonElement>("button[data-measure]")) {
+        button.disabled = capture === null;
+        button.title = capture === null ? reason : "";
+      }
+    };
+    update(this.channelsEl, this.acqState.captureHandle, "Run a capture first: there is nothing to measure yet");
+    update(this.snapshotChannelsEl, this.liveSnapshotCapture, "Click Snapshot first: a recording is measured on a snapshot of it");
   }
 
   /** Keeps capture details only for captures that still have results, or may get some (the ones on screen). */
@@ -2370,7 +2401,15 @@ class GraphModule extends AwicModule {
     }
     const stillPresent = this.decoders.some((d) => d.id === previous);
     this.decodeDecoderEl.value = stillPresent ? previous : (this.decoders[0]?.id ?? "");
-    this.onDecodeDecoderChanged();
+    // The list is fetched again on every visit to the tab and every reconnect.
+    // The same decoder keeps what was set up for it: this used to clear the
+    // channels and options each time.
+    if (stillPresent) {
+      this.renderDecodeRoles();
+      this.renderDecodeOptions();
+    } else {
+      this.onDecodeDecoderChanged();
+    }
   }
 
   private currentDecoderInfo(): DecoderInfo | null {
@@ -2613,6 +2652,7 @@ class GraphModule extends AwicModule {
     const decoder = this.currentDecoderInfo();
     this.decodeErrorEl.textContent = "";
     this.decodeNoteEl.textContent = "";
+    this.decodeStartHintEl.textContent = "";
     if (!decoder) return;
     const built = buildDecodeConfig(decoder, this.decodeRoleBindings, this.decodeOptionInputs, {
       minus: this.decodeRoleMinus,
@@ -2671,7 +2711,9 @@ class GraphModule extends AwicModule {
         this.decodeActive = true;
         this.decodedRange = response.truncated ? null : range;
       }
-      this.decodeAnnotations = annotations;
+      const { startsMidFrame, rest } = splitMidFrameWarning(annotations);
+      this.decodeStartHintEl.textContent = startsMidFrame ? MID_FRAME_HINT : "";
+      this.decodeAnnotations = rest;
       this.decodeRan = true;
       this.decodeOriginSeconds = origin;
       this.decodeRate = decodeRateOf(decoder, options, detectedRate);
@@ -2699,6 +2741,7 @@ class GraphModule extends AwicModule {
     const lanes = distinct.map((channel) =>
       annotationLaneFor(channel, this.decodeAnnotations, rateHz, this.decodeOriginSeconds),
     );
+    this.decodeLanes = lanes;
     this.renderer?.setAnnotations(lanes);
   }
 
@@ -2824,6 +2867,8 @@ class GraphModule extends AwicModule {
     this.decodedRange = null;
     this.decodeErrorEl.textContent = "";
     this.decodeNoteEl.textContent = "";
+    this.decodeStartHintEl.textContent = "";
+    this.decodeLanes = [];
     this.renderer?.setAnnotations([]);
     this.renderDecodeFrames(1);
   }
