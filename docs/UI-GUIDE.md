@@ -230,7 +230,7 @@ nothing is harmed when a port loses power.
 
 ## 10. Watch an AI agent work
 
-An AI agent can do all this over [MCP](../README.md#using-awic-from-an-ai-agent). The **MCP** tab has the
+An AI agent can do all this over [MCP](MCP.md). The **MCP** tab has the
 settings to paste into VS Code or Claude Code, and logs every call.
 
 ![The MCP tab with the log of one session and the picture it received](ui-guide/img/mcp-tab.jpg)

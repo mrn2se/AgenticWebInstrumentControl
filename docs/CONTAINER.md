@@ -3,7 +3,7 @@
 The [Containerfile](../Containerfile) builds one image with everything AWIC needs: the `awic`
 server, the web UI, and the FX2 firmware for both instruments. Nothing else has to be installed on
 the host apart from podman and the udev rules — no Rust, no Node, no firmware package. Running
-the release binary is in the [README](../README.md), building from source in
+the release binary is in [INSTALL.md](INSTALL.md), building from source in
 [DEVELOPMENT.md](DEVELOPMENT.md#7-building-and-running-from-source).
 
 The scripts and make targets use **rootless podman**. Docker reads the same Containerfile; the

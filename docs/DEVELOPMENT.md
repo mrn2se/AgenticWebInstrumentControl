@@ -142,7 +142,7 @@ The tag is the version: the workflow writes it into `crates/awic-server/Cargo.to
 - Rust: [`rust-toolchain.toml`](../rust-toolchain.toml) pins the version; `rustup` picks it up.
 - Node.js 22 or newer and npm, for the web UI. Without Node on the host, `make web-install` and
   `make web-build` run npm in a container.
-- The firmware package and the udev rules, as for the release binary ([README](../README.md#install));
+- The firmware package and the udev rules, as for the release binary ([INSTALL.md](INSTALL.md#1-packages));
   `make udev` installs the rules from the checkout.
 
 ```sh
