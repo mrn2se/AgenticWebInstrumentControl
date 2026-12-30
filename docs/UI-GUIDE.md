@@ -56,7 +56,8 @@ then come a short SPI transfer (D0, D1, D4) and a burst of UART (D2). The ALARM 
 | double-click | fit the whole capture |
 
 The labels at the bottom say how much more there is on each side, or **start** and **end**. **Display** has
-the exact start and end of the view, and two cursor times with the time between them.
+the exact start and end of the view, and two cursors to measure the time between two points
+([an example](#4-catch-a-rare-pulse-with-a-trigger)).
 
 ## 2. Read a UART
 
@@ -92,6 +93,14 @@ moment misses it.
 
 The **T** marks the trigger. It is always in the middle, so you also see what led up to it: here the last
 characters of a UART message.
+
+How long is the pulse? Open **Display** and type the times of its two edges into **Cursor A** and
+**Cursor B**. Two lines marked A and B appear on the plot, and the menu shows the time between them:
+
+![Two cursors on the edges of the alarm pulse, 377.6 µs apart](ui-guide/img/cursors.jpg)
+
+377.6 µs, so the "about 0.4 ms" is right. To place a cursor exactly, zoom in on the edge first and read the
+time below the plot. An empty field shows no line.
 
 ## 5. Record live and search
 
@@ -169,7 +178,8 @@ measurement takes. The SPI clock (D0) runs at 333.3 kHz.
 
 ![Eye diagram of the I²C clock with slowly rising edges](ui-guide/img/eye-i2c-clock.svg)
 
-All edges fall on one line, so the clock is steady; the slow rise shows how weak the pull-ups are.
+Nearly all edges fall on one line, so the clock is steady; the few faint curves are clock pulses that came
+after a pause. The slow rise shows how weak the pull-ups are.
 
 **Histogram** counts the distances between edges. This is the UART line:
 
