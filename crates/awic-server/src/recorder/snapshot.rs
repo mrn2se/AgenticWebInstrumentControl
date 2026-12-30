@@ -69,12 +69,18 @@ pub(super) fn analog_range(
     start: u64,
     end: u64,
 ) -> Result<NewAnalogCapture, RecOpError> {
+    // Cut to what is recorded first: asking for more than there is, is fine.
+    let end = end.min(entry.read_rec().head_sample());
     let samples = end.saturating_sub(start);
     if samples > awic_record::MAX_EXTRACT_SAMPLES {
         return Err(awic_record::RecordError::ExtractTooLarge { samples }.into());
     }
-    let end = end.min(entry.read_rec().head_sample());
-    let mut raw = Vec::new();
+    let sample_bits = match entry.kind {
+        RecordingKindLocal::Analog { sample_bits, .. } => sample_bits,
+        RecordingKindLocal::Digital => 8,
+    };
+    let frame_bytes = entry.channels.len() * if sample_bits > 8 { 2 } else { 1 };
+    let mut raw = Vec::with_capacity(samples as usize * frame_bytes);
     let mut cur = start;
     loop {
         // An empty range still asks once, for its error.
@@ -90,10 +96,6 @@ pub(super) fn analog_range(
         .iter()
         .map(|c| (c.calibration.scale, c.calibration.offset))
         .unzip();
-    let sample_bits = match entry.kind {
-        RecordingKindLocal::Analog { sample_bits, .. } => sample_bits,
-        RecordingKindLocal::Digital => 8,
-    };
     Ok(NewAnalogCapture {
         channels: entry.channels.iter().map(|c| c.channel).collect(),
         id,
@@ -107,4 +109,18 @@ pub(super) fn analog_range(
         t0_ns: 0,
         trigger_position: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::decode::tests::analog_entry;
+    use super::*;
+
+    #[test]
+    fn a_range_running_past_the_recording_gives_what_is_recorded() {
+        let entry = analog_entry(2, &[&[1u8, 2].repeat(1000)]);
+        let far = awic_record::MAX_EXTRACT_SAMPLES * 3;
+        let capture = analog_range(&entry, CaptureId::new(), 400, far).unwrap();
+        assert_eq!(capture.raw, [1u8, 2].repeat(600));
+    }
 }

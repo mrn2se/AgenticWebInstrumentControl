@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tokio::sync::{mpsc, Mutex as AsyncMutex};
+use tokio::sync::{mpsc, Mutex as AsyncMutex, Semaphore};
 
 use awic_core::{measure_capture, read_capture_window, CaptureId, SampleSink};
 use awic_proto::{
@@ -21,14 +21,19 @@ use crate::stream::{forward_stream, CaptureRecorder};
 use crate::terminal::TerminalError;
 use crate::ws::WsOut;
 
-/// Decodes and snapshots running at once. A long analog range takes seconds of CPU; more of
-/// them wait here instead of piling up on the machine.
-static DECODES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// Decodes running at once. A long analog range takes seconds of CPU; more of them wait here
+/// instead of piling up on the machine.
+static DECODES: Semaphore = Semaphore::const_new(2);
+/// Snapshots only copy, so they do not wait behind decodes.
+static SNAPSHOTS: Semaphore = Semaphore::const_new(2);
 
 /// Runs a decode or a snapshot off the async workers, which also drive the instruments and
 /// every connection. `None` when it panicked.
-async fn run_decode<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    let permit = DECODES.acquire().await.ok()?;
+async fn run_limited<T: Send + 'static>(
+    limit: &'static Semaphore,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let permit = limit.acquire().await.ok()?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         work()
@@ -824,7 +829,7 @@ pub async fn handle_request_with_origin(
                     state.capture_store().missing_error(&capture_id, &capture),
                 );
             };
-            let decoded = run_decode(move || {
+            let decoded = run_limited(&DECODES, move || {
                 let spec = crate::decode::DecodeSpec {
                     decoder,
                     channels: &channels,
@@ -880,7 +885,7 @@ pub async fn handle_request_with_origin(
                 let err = crate::recorder::RecOpError::not_found(rec);
                 return Response::err(id, err.code, err.msg);
             };
-            let decoded = run_decode(move || {
+            let decoded = run_limited(&DECODES, move || {
                 let spec = crate::decode::DecodeSpec {
                     decoder,
                     channels: &channels,
@@ -1168,7 +1173,7 @@ pub async fn handle_request_with_origin(
                 return Response::err(id, err.code, err.msg);
             };
             let recorder = state.recorder().clone();
-            let copied = run_decode(move || {
+            let copied = run_limited(&SNAPSHOTS, move || {
                 crate::recorder::snapshot::snapshot(&recorder, &entry, t0_s, t1_s)
             })
             .await;

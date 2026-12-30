@@ -23,7 +23,9 @@
 
 use crate::capture_store::{Capture, CaptureData, Transition};
 use crate::error::{CoreError, Result};
-use crate::series::{hardware_channel_name, hardware_channel_series, hardware_channels, Series};
+use crate::series::{
+    hardware_channel_name, hardware_channel_series, hardware_channels, AnalogVolts,
+};
 
 /// Dead band as a fraction of the swing between the two levels.
 const HYSTERESIS_FRACTION: f64 = 0.2;
@@ -194,30 +196,44 @@ fn code_step(capture: &Capture, channel: u8) -> f64 {
     f64::from(*channel_scale.get(position).unwrap_or(&0.0)).abs()
 }
 
-fn volts(capture: &Capture, channel: u8) -> Result<Vec<f64>> {
-    match hardware_channel_series(capture, channel)? {
-        Series::Volts(v) => Ok(v),
-        Series::Levels(_) => Err(not_analog()),
+/// A source's samples in volts, computed from the raw codes at every pass: a
+/// long range written out as `f64` took 8 bytes a sample, and twice that for
+/// a differential source.
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    plus: AnalogVolts<'a>,
+    minus: Option<AnalogVolts<'a>>,
+    len: usize,
+}
+
+impl<'a> Line<'a> {
+    fn new(capture: &'a Capture, source: AnalogSource) -> Result<Self> {
+        let plus = volts(capture, source.channel)?;
+        let minus = source.minus.map(|m| volts(capture, m)).transpose()?;
+        let len = minus.map_or(plus.len(), |m| m.len().min(plus.len()));
+        Ok(Self { plus, minus, len })
+    }
+
+    fn iter(self) -> impl Iterator<Item = f64> + 'a {
+        (0..self.len).map(move |i| match &self.minus {
+            Some(minus) => self.plus.at(i) - minus.at(i),
+            None => self.plus.at(i),
+        })
+    }
+}
+
+fn volts(capture: &Capture, channel: u8) -> Result<AnalogVolts<'_>> {
+    match AnalogVolts::of_hardware_channel(capture, channel) {
+        Some(volts) => Ok(volts),
+        // For its error, which names the channels there are.
+        None => Err(hardware_channel_series(capture, channel)
+            .err()
+            .unwrap_or_else(not_analog)),
     }
 }
 
 fn not_analog() -> CoreError {
     CoreError::Config("analog thresholding needs an analog capture".into())
-}
-
-/// The source's samples in volts, and the voltage of one ADC code on it.
-fn source_volts(capture: &Capture, source: AnalogSource) -> Result<(Vec<f64>, f64)> {
-    let mut plus = volts(capture, source.channel)?;
-    let step = code_step(capture, source.channel);
-    let Some(minus) = source.minus else {
-        return Ok((plus, step));
-    };
-    let minus_v = volts(capture, minus)?;
-    plus.truncate(minus_v.len());
-    for (a, b) in plus.iter_mut().zip(&minus_v) {
-        *a -= b;
-    }
-    Ok((plus, step + code_step(capture, minus)))
 }
 
 /// Turns the analog capture into the transitions a digital one holds: bit k
@@ -242,19 +258,25 @@ pub fn digitize(
     // (sample, source bit, new level), from every source.
     let mut changes: Vec<(u64, u8, bool)> = Vec::new();
     for (bit, &source) in sources.iter().enumerate() {
-        let (values, step) = source_volts(capture, source)?;
-        samples = samples.min(values.len() as u64);
-        let mut t = find_thresholds(&values, step, source, config);
+        let line = Line::new(capture, source)?;
+        let step = code_step(capture, source.channel)
+            + source.minus.map_or(0.0, |m| code_step(capture, m));
+        samples = samples.min(line.len as u64);
+        let mut t = find_thresholds(line, step, source, config);
         if let Some(minus) = source.minus {
             for side in [source.channel, minus] {
-                let (low, high) = dominant_levels(&volts(capture, side)?);
+                let alone = AnalogSource {
+                    channel: side,
+                    minus: None,
+                };
+                let (low, high) = dominant_levels(Line::new(capture, alone)?);
                 let step = code_step(capture, side).max(f64::MIN_POSITIVE);
                 if high - low < FLAT_CODES * step && !t.flat {
                     t.flat_side = Some((side, (low + high) / 2.0));
                 }
             }
         }
-        let (initial, edges) = schmitt(&values, &t);
+        let (initial, edges) = schmitt(line, &t);
         first |= u8::from(initial) << bit;
         changes.extend(edges.into_iter().map(|(i, level)| (i, bit as u8, level)));
         thresholds.push(t);
@@ -288,12 +310,12 @@ pub fn digitize(
 
 /// The levels, threshold and dead band for one source.
 fn find_thresholds(
-    values: &[f64],
+    line: Line,
     step: f64,
     source: AnalogSource,
     config: &ThresholdConfig,
 ) -> SourceThreshold {
-    let (low, high) = dominant_levels(values);
+    let (low, high) = dominant_levels(line);
     let step = step.max(f64::MIN_POSITIVE);
     let flat = high - low < FLAT_CODES * step;
     let default_hysteresis = if flat {
@@ -352,13 +374,13 @@ fn find_thresholds(
 /// The two dominant levels `(low, high)`: the most populated bin of the
 /// lower and of the upper half of the (outlier-trimmed) range. Both equal
 /// the constant for a constant signal.
-fn dominant_levels(values: &[f64]) -> (f64, f64) {
-    let (min, max) = values
+fn dominant_levels(line: Line) -> (f64, f64) {
+    let (min, max) = line
         .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
             (lo.min(v), hi.max(v))
         });
-    if values.is_empty() {
+    if line.len == 0 {
         return (0.0, 0.0);
     }
     if max <= min {
@@ -367,7 +389,7 @@ fn dominant_levels(values: &[f64]) -> (f64, f64) {
     let histogram = |lo: f64, hi: f64| {
         let width = (hi - lo) / BINS as f64;
         let mut bins = [0u32; BINS];
-        for &v in values {
+        for v in line.iter() {
             let bin = ((v - lo) / width).floor().clamp(0.0, (BINS - 1) as f64) as usize;
             bins[bin] += 1;
         }
@@ -375,7 +397,7 @@ fn dominant_levels(values: &[f64]) -> (f64, f64) {
     };
     // Pass 1 finds the trimmed range, pass 2 resolves the plateaus in it.
     let (coarse, width) = histogram(min, max);
-    let cut = ((values.len() as f64 * TRIM) as u32).min(MAX_TRIM_SAMPLES);
+    let cut = ((line.len as f64 * TRIM) as u32).min(MAX_TRIM_SAMPLES);
     let mut seen = 0;
     let first_bin = coarse
         .iter()
@@ -404,10 +426,10 @@ fn dominant_levels(values: &[f64]) -> (f64, f64) {
     (mode(0..BINS / 2), mode(BINS / 2..BINS))
 }
 
-/// Runs the Schmitt trigger over `values`: the level of sample 0 and every
+/// Runs the Schmitt trigger over `line`: the level of sample 0 and every
 /// later change as `(sample, new level)`.
-fn schmitt(values: &[f64], t: &SourceThreshold) -> (bool, Vec<(u64, bool)>) {
-    let Some(&first) = values.first() else {
+fn schmitt(line: Line, t: &SourceThreshold) -> (bool, Vec<(u64, bool)>) {
+    let Some(first) = line.iter().next() else {
         return (false, Vec::new());
     };
     let half = t.hysteresis_v / 2.0;
@@ -418,7 +440,7 @@ fn schmitt(values: &[f64], t: &SourceThreshold) -> (bool, Vec<(u64, bool)>) {
     // First sample since the signal was last on its settled side of the
     // threshold itself: where the edge really happened.
     let mut crossed: Option<usize> = None;
-    for (i, &v) in values.iter().enumerate() {
+    for (i, v) in line.iter().enumerate() {
         let on_settled_side = (v >= t.threshold_v) == level;
         if on_settled_side {
             crossed = None;

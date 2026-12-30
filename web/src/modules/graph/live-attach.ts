@@ -35,16 +35,17 @@ export function startedItsOwnRecording(attached: RecordingSummary | undefined): 
 }
 
 /**
- * Whether number `rec` in the server's list is another recording than the one
- * this page has open, which started at `startedMs`. Numbers begin again at 1
- * when the server restarts: a page left open took somebody else's new
- * recording for its own and deleted it on the next Start.
+ * Whether the recording this page has open, number `rec` started at
+ * `startedMs`, is no longer in the server's list: another client deleted it,
+ * or the server restarted. Numbers begin again at 1 then, so the number alone
+ * does not say: a page left open took somebody else's new recording for its
+ * own and deleted it on the next Start.
  */
-export function recordingWasReplaced(
+export function recordingIsGone(
   recordings: readonly RecordingSummary[],
   rec: number,
   startedMs: number | null,
 ): boolean {
   const found = recordings.find((r) => r.rec === rec);
-  return found !== undefined && (found.started_ms ?? null) !== startedMs;
+  return found === undefined || (found.started_ms ?? null) !== startedMs;
 }

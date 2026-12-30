@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RecordingSummary } from "../../proto/types";
-import { pickRecordingToAttach, recordingWasReplaced, startedItsOwnRecording } from "./live-attach";
+import { pickRecordingToAttach, recordingIsGone, startedItsOwnRecording } from "./live-attach";
 
 function summary(overrides: Partial<RecordingSummary> = {}): RecordingSummary {
   return {
@@ -63,15 +63,15 @@ describe("startedItsOwnRecording", () => {
   });
 });
 
-describe("recordingWasReplaced", () => {
+describe("recordingIsGone", () => {
   const list = [summary({ rec: 1, started_ms: 5000 })];
 
   it("tells a new recording with an old number from the one that was open", () => {
-    expect(recordingWasReplaced(list, 1, 1000)).toBe(true);
-    expect(recordingWasReplaced(list, 1, 5000)).toBe(false);
+    expect(recordingIsGone(list, 1, 1000)).toBe(true);
+    expect(recordingIsGone(list, 1, 5000)).toBe(false);
   });
 
-  it("does not take a recording that is gone for a replaced one", () => {
-    expect(recordingWasReplaced(list, 2, 1000)).toBe(false);
+  it("notices one that was deleted", () => {
+    expect(recordingIsGone(list, 2, 1000)).toBe(true);
   });
 });

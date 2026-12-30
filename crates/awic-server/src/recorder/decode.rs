@@ -22,9 +22,8 @@ use crate::decode::{
 /// correctness knob (decoding cost is `O(edges)` regardless of window size —
 /// SPEC §6).
 const WINDOW_SAMPLES: u64 = 1_000_000;
-/// The longest range of an analog recording one call decodes: thresholding
-/// holds one line at a time as volts, 8 bytes a sample, and both sides of a
-/// differential one (2 s at 16 MS/s).
+/// The longest range of an analog recording one call decodes (2 s at 16 MS/s,
+/// about 3 s of CPU). Its raw samples are held in memory meanwhile.
 const MAX_ANALOG_SAMPLES: u64 = 32 * 1024 * 1024;
 /// How many of the line's *own* edges are enough for `baud: "auto"` (UART)
 /// or `bitrate: "auto"` (CAN) to estimate from. Counting edges per channel
@@ -230,12 +229,15 @@ fn decode_analog(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use awic_record::{Recording, RecordingKind, RecordingSpec};
 
     /// An analog recording at 1 MHz, 8 bits, 0.1 V a code, already ended.
-    fn analog_entry(channels: u8, chunks: &[&[u8]]) -> std::sync::Arc<RecordingEntry> {
+    pub(in crate::recorder) fn analog_entry(
+        channels: u8,
+        chunks: &[&[u8]],
+    ) -> std::sync::Arc<RecordingEntry> {
         let manager = super::super::RecorderManager::new(
             256,
             awic_core::EventBus::default(),
