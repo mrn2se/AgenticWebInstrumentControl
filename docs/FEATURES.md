@@ -199,6 +199,8 @@ test points, for trying AWIC, and for demos, with no hardware (crate `awic-sim`)
 
 ## Web UI (M2–M15)
 
+A tour with screenshots: [UI-GUIDE.md](UI-GUIDE.md).
+
 - Vanilla TypeScript and web components, no framework. Tabs: USB, Graph, Terminal, MCP, and Bench with the virtual bench.
 - Clicking **AWIC** in the header opens an About dialog: what AWIC is, a link to the project on
   GitHub, and GitHub Discussions as the place for questions, ideas and problems.
