@@ -8,7 +8,7 @@
 //! console in the browser is the same parser a Python script talks to.
 //!
 //! ```text
-//! line of text --parser::parse_message--> Vec<Command>
+//! line of text --parser::parse_message--> Vec<Command>, and what did not parse
 //!              --Engine::execute_one----> host calls, response text
 //! ```
 //!
@@ -28,5 +28,5 @@ mod value;
 pub use engine::Engine;
 pub use error::{HostError, ScpiError};
 pub use host::{AcqSettings, EdgeTrigger, Measurement, PortLock, RecSummary, ScpiHost, Slope};
-pub use parser::{parse_message, Command, Segment};
+pub use parser::{parse_message, Command, ParseFailure, Segment};
 pub use value::{format_scpi_number, format_seconds, parse_number, Param};

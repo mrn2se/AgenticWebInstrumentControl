@@ -335,6 +335,40 @@ fn to_u8_port(port: u32) -> Result<u8, HostError> {
     u8::try_from(port).map_err(|_| HostError::new(22, format!("port {port} is out of range")))
 }
 
+impl ServerHost {
+    /// The server's "channel not found" counts channels from 0, but SCPI
+    /// clients count from 1. Says it in their numbers; `asked` is 1-based.
+    fn count_channels_from_one(&self, err: HostError, capture: &str, asked: &[u32]) -> HostError {
+        if err.code != scpi_code_for("channel_not_found") {
+            return err;
+        }
+        let Some(found) = capture
+            .parse()
+            .ok()
+            .and_then(|id| self.state.capture_store().get(&id))
+        else {
+            return err;
+        };
+        let held: Vec<u32> = found
+            .meta
+            .channels
+            .iter()
+            .map(|&c| u32::from(c) + 1)
+            .collect();
+        let Some(missing) = asked.iter().find(|c| !held.contains(c)) else {
+            return err;
+        };
+        let held: Vec<String> = held.iter().map(u32::to_string).collect();
+        HostError::new(
+            err.code,
+            format!(
+                "CH{missing} is not in capture {capture}; it holds (@{})",
+                held.join(",")
+            ),
+        )
+    }
+}
+
 #[async_trait::async_trait]
 impl ScpiHost for ServerHost {
     async fn idn(&self) -> String {
@@ -554,7 +588,8 @@ impl ScpiHost for ServerHost {
                 channel: to_u8_port(channel)?,
                 measurements: vec![to_measurement_kind(kind)],
             })
-            .await?
+            .await
+            .map_err(|err| self.count_channels_from_one(err, capture, &[channel + 1]))?
         else {
             return Err(internal_shape_error());
         };
@@ -731,7 +766,8 @@ impl ScpiHost for ServerHost {
                 max_bytes: None,
                 fold: None,
             })
-            .await?
+            .await
+            .map_err(|err| self.count_channels_from_one(err, capture, channels))?
         else {
             return Err(internal_shape_error());
         };

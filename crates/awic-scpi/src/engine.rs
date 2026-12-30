@@ -53,13 +53,7 @@ impl Engine {
     /// successful query — or `None` if nothing in the line produced output
     /// (pure setters, or everything failed and only queued errors).
     pub async fn execute_line(&mut self, line: &str) -> Option<String> {
-        let commands = match parse_message(line) {
-            Ok(cmds) => cmds,
-            Err(err) => {
-                self.ctx.queue_error(err);
-                return None;
-            }
-        };
+        let (commands, failure) = parse_message(line);
         let mut outputs = Vec::new();
         for command in &commands {
             match self.execute_one(command).await {
@@ -74,18 +68,32 @@ impl Engine {
                     // `REC:STAR` are setters that answer on success (a
                     // handle, an id), so a client does read after them: they
                     // answer their failure too (B-23).
-                    if self.ctx.inline_errors && (command.query || answers_on_success(command)) {
-                        outputs.push(format!("ERR {}", err.to_wire()));
-                    }
-                    self.ctx.queue_error(err);
+                    let answers = command.query
+                        || (!command.is_common && answers_on_success(&command.path()));
+                    self.fail(err, answers, &mut outputs);
                 }
             }
+        }
+        // The rest of a line that did not parse: a client that sent a query
+        // waits for this answer just the same.
+        if let Some(failure) = failure {
+            let answers = failure.query || failure.path.as_deref().is_some_and(answers_on_success);
+            self.fail(failure.error, answers, &mut outputs);
         }
         if outputs.is_empty() {
             None
         } else {
             Some(outputs.join(";"))
         }
+    }
+
+    /// Queues `err`, and in inline mode also answers it if the client expects
+    /// a line for this command.
+    fn fail(&mut self, err: ScpiError, answers: bool, outputs: &mut Vec<String>) {
+        if self.ctx.inline_errors && answers {
+            outputs.push(format!("ERR {}", err.to_wire()));
+        }
+        self.ctx.queue_error(err);
     }
 
     /// Removes and returns every error queued so far (see
@@ -707,8 +715,8 @@ fn require_query(cmd: &Command) -> Result<(), ScpiError> {
 
 /// Setters that answer on success — the client reads a line after them,
 /// exactly as after a query, so inline mode must answer their failure too.
-fn answers_on_success(cmd: &Command) -> bool {
-    !cmd.is_common && matches!(cmd.path().as_str(), "ACQUIRE:START" | "RECORD:START")
+fn answers_on_success(path: &str) -> bool {
+    matches!(path, "ACQUIRE:START" | "RECORD:START")
 }
 
 fn require_not_query(cmd: &Command) -> Result<(), ScpiError> {
@@ -1136,7 +1144,7 @@ mod tests {
         assert_eq!(eng.execute_line("FOO:BAR?").await, None);
         assert_eq!(
             eng.execute_line("SYST:ERR?").await,
-            Some(r#"-113,"FOO""#.to_string())
+            Some(r#"-113,"FOO:BAR?""#.to_string())
         );
         assert_eq!(
             eng.execute_line("SYST:ERR?").await,
@@ -1449,6 +1457,47 @@ mod tests {
         // And with inline mode off, ACQ:STAR is silent again (IEEE 488.2).
         eng.execute_line("SYST:COMM:ERR:INL OFF").await;
         assert_eq!(eng.execute_line("ACQ:STAR").await, None);
+    }
+
+    /// A line that did not parse used to be dropped whole, inline mode or not:
+    /// the client waited for its timeout.
+    #[tokio::test]
+    async fn inline_errors_also_answer_a_query_that_does_not_parse() {
+        let mut eng = engine(MockHost::default());
+        eng.execute_line("SYST:COMM:ERR:INL ON").await;
+        for (line, reply) in [
+            ("BOGUS?", r#"ERR -113,"BOGUS?""#),
+            ("ACQ:NOPE?", r#"ERR -113,"ACQ:NOPE?""#),
+            ("MEAS:FREQ? CH1,", r#"ERR -109,"missing parameter""#),
+            (r#"ACQ:RATE? "abc"#, r#"ERR -102,"unterminated string""#),
+            (r#"ACQ:STAR "abc"#, r#"ERR -102,"unterminated string""#),
+        ] {
+            assert_eq!(eng.execute_line(line).await.as_deref(), Some(reply));
+            let queued = eng.execute_line("SYST:ERR?").await.unwrap();
+            assert_eq!(format!("ERR {queued}"), reply);
+        }
+        // Setters stay silent.
+        assert_eq!(eng.execute_line("BOGUS 1").await, None);
+        assert_eq!(eng.execute_line(r#"ACQ:RATE "abc"#).await, None);
+
+        eng.execute_line("SYST:COMM:ERR:INL OFF").await;
+        assert_eq!(eng.execute_line("BOGUS?").await, None);
+    }
+
+    #[tokio::test]
+    async fn commands_before_one_that_does_not_parse_run_and_those_after_do_not() {
+        let mut eng = engine(MockHost::default());
+        let line = "ACQ:SAMP 5;*OPC?;BOGUS?;:ACQ:SAMP 7";
+        assert_eq!(eng.execute_line(line).await.as_deref(), Some("1"));
+        assert_eq!(
+            eng.execute_line("ACQ:SAMP?").await.as_deref(),
+            Some("5.0E+0")
+        );
+        eng.execute_line("SYST:COMM:ERR:INL ON").await;
+        assert_eq!(
+            eng.execute_line("*OPC?;BOGUS?;*OPC?").await.as_deref(),
+            Some(r#"1;ERR -113,"BOGUS?""#)
+        );
     }
 
     #[tokio::test]

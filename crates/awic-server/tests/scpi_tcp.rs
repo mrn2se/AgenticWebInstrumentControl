@@ -236,6 +236,39 @@ async fn a_measurement_right_after_acq_star_sees_the_finished_capture() {
     assert_eq!(err, r#"0,"No error""#);
 }
 
+/// Every failed query answers in inline mode, also one that does not parse;
+/// those used to answer nothing. Channel numbers count from 1, as asked.
+#[tokio::test]
+async fn inline_errors_answer_every_failed_query() {
+    let (client, analog_device) = spawn_server().await;
+    let (read_half, mut write_half) = client.into_split();
+    let mut reader = BufReader::new(read_half);
+
+    send(&mut write_half, &format!(r#"INST:SEL "{analog_device}""#)).await;
+    send(&mut write_half, "SYST:COMM:ERR:INL ON").await;
+    let bogus = query(&mut write_half, &mut reader, "ACQ:NOPE?").await;
+    assert_eq!(bogus, r#"ERR -113,"ACQ:NOPE?""#);
+    let bogus = query(&mut write_half, &mut reader, "*OPC?;NOPE?").await;
+    assert_eq!(bogus, r#"1;ERR -113,"NOPE?""#);
+
+    send(
+        &mut write_half,
+        "ACQ:RATE 1E6;:ACQ:CHAN (@1);:ACQ:SAMP 1000",
+    )
+    .await;
+    let capture = query(&mut write_half, &mut reader, "ACQ:STAR").await;
+    let missing = query(&mut write_half, &mut reader, "MEAS:VPP? CH2").await;
+    assert_eq!(
+        missing,
+        format!(r#"ERR 5,"CH2 is not in capture {capture}; it holds (@1)""#)
+    );
+    let missing = query(&mut write_half, &mut reader, r#"DEC:CAPT? "UART",(@2)"#).await;
+    assert_eq!(
+        missing,
+        format!(r#"ERR 5,"CH2 is not in capture {capture}; it holds (@1)""#)
+    );
+}
+
 /// A recording outlives the SCPI connection that started it; `REC:SEL`
 /// lets another connection pick it up — here, to stop it and free the
 /// device, which used to need MCP or the web UI (live test, 2026-09-15).
