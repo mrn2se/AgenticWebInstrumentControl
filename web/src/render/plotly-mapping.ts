@@ -286,16 +286,12 @@ export function buildPlotlyLayout(
   }
 
   panels.forEach((panel, i) => {
-    const axis: Record<string, unknown> = {
-      title: { text: panel.label },
-    };
+    const colors = theme
+      ? { gridcolor: theme.border, linecolor: theme.border, zerolinecolor: theme.border, color: theme.mutedForeground }
+      : {};
+    // One time scale for all lanes, so only the last one spells it out.
+    const axis: Record<string, unknown> = { ...colors, showticklabels: i === panels.length - 1 };
     if (viewport) axis["range"] = [viewport.t0, viewport.t1];
-    if (theme) {
-      axis["gridcolor"] = theme.border;
-      axis["linecolor"] = theme.border;
-      axis["zerolinecolor"] = theme.border;
-      axis["color"] = theme.mutedForeground;
-    }
     // Every panel shares one time viewport (SPEC §5.3): panel 0's x-axis is
     // the reference, and every later panel's x-axis `matches` it, so a
     // drag-zoom on any panel pans/zooms all of them together, and
@@ -304,14 +300,17 @@ export function buildPlotlyLayout(
     if (i > 0) axis["matches"] = "x";
     result[xAxisKey(i)] = axis;
 
+    // Only the colors are shared with the time axis. With its `matches` too,
+    // every lane but the first took the time range as its vertical one, and
+    // its trace was drawn out of sight.
     if (panel.kind === "analog") {
-      result[yAxisKey(i)] = { ...axis, range: analogAxisRange(panel), title: { text: "V" } };
+      result[yAxisKey(i)] = { ...colors, range: analogAxisRange(panel), title: { text: `${panel.label} (V)` } };
     } else {
       result[yAxisKey(i)] = {
-        ...axis,
+        ...colors,
         range: digitalAxisRange(),
         tickvals: [],
-        title: { text: "" },
+        title: { text: panel.label },
       };
     }
   });

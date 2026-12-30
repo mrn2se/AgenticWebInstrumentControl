@@ -1,7 +1,11 @@
+// @ts-ignore: the project has no Node type definitions; this reads the server's source.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { DecodedAnnotation, DecoderInfo } from "../../proto/types";
 import {
+  MID_FRAME_WARNING,
   decodeRateOf,
+  splitMidFrameWarning,
   summarizeDecode,
   summaryLine,
   unitsToHexDump,
@@ -43,6 +47,36 @@ describe("summarizeDecode", () => {
     const summary = summarizeDecode([], 1000);
     expect(summary.frames).toBe(0);
     expect(summary.spanSeconds).toBeNull();
+  });
+});
+
+describe("splitMidFrameWarning", () => {
+  const incomplete = (text: string): DecodedAnnotation => ({
+    start_sample: 0,
+    end_sample: 5,
+    level: 0,
+    kind: { kind: "incomplete" },
+    text,
+  });
+
+  it("takes the warning out, so it is not counted as a broken frame", () => {
+    const { startsMidFrame, rest } = splitMidFrameWarning([incomplete(MID_FRAME_WARNING), byte(0x48, 5)]);
+    expect(startsMidFrame).toBe(true);
+    const summary = summarizeDecode(rest, 1000);
+    expect(summary.frames).toBe(1);
+    expect(summary.otherErrors).toBe(0);
+    expect(unitsToText(summary.units)).toBe("H");
+  });
+
+  it("leaves real incomplete frames alone", () => {
+    const annotations = [incomplete("false start bit"), byte(0x48, 5)];
+    expect(splitMidFrameWarning(annotations)).toEqual({ startsMidFrame: false, rest: annotations });
+  });
+
+  it("knows the warning by the server's own text", () => {
+    const source: string = readFileSync(new URL("../../../../crates/awic-decode/src/uart.rs", import.meta.url), "utf8");
+    const literal = /MAY_START_MID_FRAME: &str =\s*"([^"]*)"/.exec(source)?.[1];
+    expect(literal?.replace(/\\\n\s*/g, "")).toBe(MID_FRAME_WARNING);
   });
 });
 

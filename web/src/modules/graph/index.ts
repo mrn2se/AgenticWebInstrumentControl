@@ -25,7 +25,7 @@ import {
   type RendererId,
   type WaveformRenderer,
 } from "../../render/index";
-import type { TimeRange, TriggerMarker } from "../../render/types";
+import type { AnnotationLane, TimeRange, TriggerMarker } from "../../render/types";
 import { readThemeColors } from "../../render/plotly-theme";
 import { type ChannelControl, type DeviceControlSchema, buildControlSchema, controlsFingerprint, isAnalogControl, isDigitalControl } from "./capabilities";
 import { chooseSelection } from "./device-selection";
@@ -33,6 +33,7 @@ import { buildAcqConfig, defaultCaptureMs, samplesForCapture, triggerSampleIndex
 import {
   type AcquisitionUiState,
   applyAcqStateEvent,
+  finishedCapture,
   applyStopped,
   applyStarting,
   applyStreamStarted,
@@ -89,11 +90,21 @@ import {
   waitOutcomeFromResult,
   type SearchOutcome,
 } from "./search-ui";
-import { type DecodeRate, decodeRateOf, summarizeDecode, summaryLine, unitsToHexDump, unitsToText } from "./decode-summary";
+import {
+  type DecodeRate,
+  decodeRateOf,
+  MID_FRAME_HINT,
+  splitMidFrameWarning,
+  summarizeDecode,
+  summaryLine,
+  unitsToHexDump,
+  unitsToText,
+} from "./decode-summary";
 import {
   AUTO_RATE,
   autoRateOptionId,
   buildDecodeConfig,
+  offeredBindings,
   decodeStatusLine,
   initialOptionInputs,
   type RawOptionValue,
@@ -341,6 +352,8 @@ class GraphModule extends AwicModule {
   private captureTrigger: TriggerMarker | null = null;
   /** The stream this tab started itself: only its configuration (`effective`) is known here. */
   private ownStreamId: number | null = null;
+  /** The device Single mode's capture was taken on: it says nothing about any other. */
+  private captureDevice: string | null = null;
   /** A redraw of `streamTraces` already scheduled; frames arriving meanwhile join it. */
   private streamDrawTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -363,8 +376,13 @@ class GraphModule extends AwicModule {
   /** The sample rate of the last decode, so switching Text/Hex can redraw it. */
   private decodeSampleRateHz = 1;
   private decodeNoteEl!: HTMLElement;
+  private decodeStartHintEl!: HTMLElement;
   /** A decode has been run on what is on screen, so an empty list means "nothing found". */
   private decodeRan = false;
+  /** Counts decodes and resets, so that an answer that comes too late can be told and dropped. */
+  private decodeRequest = 0;
+  /** The decode's boxes as drawn, for a renderer built anew (a return to the tab, another renderer picked). */
+  private decodeLanes: readonly AnnotationLane[] = [];
   /** Live mode: the recording range the list on screen covers completely; `null` when it was cut short. */
   private decodedRange: { readonly t0: number; readonly t1: number } | null = null;
   private decodeSummaryEl!: HTMLElement;
@@ -566,6 +584,7 @@ class GraphModule extends AwicModule {
               <button id="decode-apply" type="button" class="${BUTTON_BASE} ${BUTTON_NEUTRAL}">Decode</button>
               <p id="decode-error" class="mt-2 text-xs text-awic-danger empty:hidden"></p>
               <p id="decode-note" class="mt-2 text-xs empty:hidden"></p>
+              <p id="decode-start-hint" class="${HINT} mt-2 empty:hidden"></p>
               <div id="decode-summary" hidden class="mt-2 flex flex-col gap-1">
                 <p id="decode-summary-line" class="text-xs font-medium"></p>
                 <div id="decode-dump-controls" class="flex items-center gap-1">
@@ -654,6 +673,7 @@ class GraphModule extends AwicModule {
     this.decodeErrorEl = this.requireEl("#decode-error");
     this.decodeFramesEl = this.requireEl("#decode-frames");
     this.decodeNoteEl = this.requireEl("#decode-note");
+    this.decodeStartHintEl = this.requireEl("#decode-start-hint");
     this.decodeSummaryEl = this.requireEl("#decode-summary");
     this.decodeSummaryLineEl = this.requireEl("#decode-summary-line");
     this.decodeDumpControlsEl = this.requireEl("#decode-dump-controls");
@@ -926,7 +946,8 @@ class GraphModule extends AwicModule {
     this.mountRenderer();
     this.resetDecodeResults();
     this.renderDecodeRoles();
-    this.refreshImageControls();
+    // Its own capture, when coming back to a device that has one.
+    if (this.mode === "single") this.showStreamTraces();
     // Another device may be free, or held by a recording, right now.
     this.renderAcqStatus();
   }
@@ -1003,18 +1024,19 @@ class GraphModule extends AwicModule {
               state.control.channel,
               state.control.label,
               "analog",
-              () => this.acqState.captureHandle,
+              () => this.singleCapture(),
               () => this.effective?.calibration.find((c) => c.channel === state.control.channel)?.scale,
             ),
           );
       } else if (this.mode === "single") {
         row.append(
-          this.buildMeasureControl(state.control.channel, state.control.label, "digital", () => this.acqState.captureHandle),
+          this.buildMeasureControl(state.control.channel, state.control.label, "digital", () => this.singleCapture()),
         );
       }
 
       this.channelsEl.appendChild(row);
     }
+    this.refreshMeasureButtons();
   }
 
   private renderRateOptions(): void {
@@ -1106,6 +1128,7 @@ class GraphModule extends AwicModule {
    * nothing by itself, so it used to look lost after a visit to Single.
    */
   private restorePlot(): void {
+    this.renderer?.setAnnotations(this.decodeLanes);
     if (this.mode === "single") {
       this.showStreamTraces();
       return;
@@ -1122,7 +1145,7 @@ class GraphModule extends AwicModule {
   /** Back in Single: the capture this tab has been collecting, in place of what Live left on the plot. */
   private showStreamTraces(): void {
     const renderer = this.renderer;
-    if (!renderer || this.streamTracesFor === null) return;
+    if (!renderer || this.streamTracesFor === null || !this.captureIsOfSelectedDevice()) return;
     const traces = this.streamTraces.snapshot();
     if (traces.length === 0) return;
     renderer.setTraces({ traces });
@@ -1391,6 +1414,7 @@ class GraphModule extends AwicModule {
         source: "single",
       });
       this.acqState = applyStreamStarted(this.acqState, started);
+      this.captureDevice = device;
       this.ownStreamId = started.stream;
       this.renderAcqStatus();
       this.resetDecodeResults(); // a fresh capture invalidates any previously decoded annotations
@@ -1449,7 +1473,7 @@ class GraphModule extends AwicModule {
       const coarse = coarseSpan(frame, spanSeconds ?? this.streamTimebaseSeconds());
       if (coarse) this.streamCoarse.push(coarse);
     }
-    if (this.mode !== "single") return;
+    if (this.mode !== "single" || !this.captureIsOfSelectedDevice()) return;
     if (!this.streamDrawn) {
       this.streamDrawn = true;
       const traces = this.streamTraces.snapshot();
@@ -1510,7 +1534,7 @@ class GraphModule extends AwicModule {
 
   /** The trigger marker belongs to a Single capture; Live has none. */
   private renderTriggerMarker(): void {
-    this.renderer?.setTrigger(this.mode === "single" ? this.captureTrigger : null);
+    this.renderer?.setTrigger(this.mode === "single" && this.captureIsOfSelectedDevice() ? this.captureTrigger : null);
   }
 
   /**
@@ -1566,7 +1590,7 @@ class GraphModule extends AwicModule {
   private drawStreamTraces(streamId: number): void {
     this.streamDrawTimer = null;
     const renderer = this.renderer;
-    if (this.mode !== "single" || this.streamTracesFor !== streamId || !renderer) return;
+    if (this.mode !== "single" || this.streamTracesFor !== streamId || !renderer || !this.captureIsOfSelectedDevice()) return;
     const startedAt = performance.now();
     const traces = this.streamTraces.snapshot();
     renderer.setTraces({ traces });
@@ -1633,6 +1657,7 @@ class GraphModule extends AwicModule {
     this.acqStatusEl.dataset.state = activity.kind;
     this.acqStatusEl.className = `truncate text-sm font-medium ${ACQ_STATUS_CLASS[activity.kind] ?? "text-awic-fg-muted"}`;
     this.renderRunStopButtons();
+    this.refreshImageControls(); // a capture that ended can be measured now
     this.renderCoverage();
     // A new capture makes the results on screen history: re-mark them.
     if (this.currentImageCapture() !== this.measurementsCurrentCapture) this.renderMeasurements();
@@ -2028,7 +2053,23 @@ class GraphModule extends AwicModule {
    * finite handle to draw.
    */
   private currentImageCapture(): string | null {
-    return this.mode === "single" ? this.acqState.captureHandle : this.liveSnapshotCapture;
+    return this.mode === "single" ? this.singleCapture() : this.liveSnapshotCapture;
+  }
+
+  private captureIsOfSelectedDevice(): boolean {
+    return this.captureDevice === this.selectedDeviceId;
+  }
+
+  /** Single mode's capture, once it has ended and if it is the selected device's. */
+  private singleCapture(): string | null {
+    return this.captureIsOfSelectedDevice() ? finishedCapture(this.acqState) : null;
+  }
+
+  /** Why `singleCapture` has nothing to offer. */
+  private noCaptureReason(): string {
+    return this.captureIsOfSelectedDevice() && this.acqState.captureHandle !== null
+      ? "Wait for the capture to end"
+      : "Run a capture first: there is nothing here yet";
   }
 
   /** Hardware channel numbers (D4 is 4, CH1 is 0), as the server's render takes them. */
@@ -2044,6 +2085,7 @@ class GraphModule extends AwicModule {
    * without saying why gets clicked again.
    */
   private refreshImageControls(): void {
+    this.refreshMeasureButtons();
     const enabled = this.channelState.filter((c) => c.enabled);
     const wanted = enabled.map((c) => ({ channel: c.control.channel, label: c.control.label }));
     const current = this.imageChannelEl.value;
@@ -2067,7 +2109,9 @@ class GraphModule extends AwicModule {
         ? "These views are drawn by an AWIC server, and the demo has none."
         : capture
           ? null
-          : "Run a capture first — there is nothing to analyze yet.";
+          : this.mode === "single"
+            ? this.noCaptureReason()
+            : "Take a snapshot first: there is nothing here yet";
     this.analyzeButtonEl.disabled = menuReason !== null;
     this.analyzeButtonEl.title = menuReason ?? "Views of this capture, each opens in a new tab";
     if (menuReason !== null) this.analyzePopover?.close();
@@ -2127,6 +2171,7 @@ class GraphModule extends AwicModule {
       row.appendChild(measure);
       this.snapshotChannelsEl.appendChild(row);
     }
+    this.refreshMeasureButtons();
   }
 
   // ---------------------------------------------------------------------
@@ -2239,8 +2284,9 @@ class GraphModule extends AwicModule {
     const wrapper = document.createElement("span");
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "rounded border border-awic-border bg-awic-bg-raised px-2 py-0.5 text-xs hover:bg-awic-bg";
+    button.className = "rounded border border-awic-border bg-awic-bg-raised px-2 py-0.5 text-xs hover:bg-awic-bg disabled:cursor-not-allowed disabled:opacity-60";
     button.textContent = "Measure";
+    button.dataset.measure = "";
     button.addEventListener("click", () => {
       const capture = getCapture();
       if (!capture) return;
@@ -2271,6 +2317,18 @@ class GraphModule extends AwicModule {
     });
     wrapper.appendChild(button);
     return wrapper;
+  }
+
+  /** Measure needs a finished capture to work on; until there is one it is disabled and its tooltip says what to do first. */
+  private refreshMeasureButtons(): void {
+    const update = (container: HTMLElement, capture: string | null, reason: string): void => {
+      for (const button of container.querySelectorAll<HTMLButtonElement>("button[data-measure]")) {
+        button.disabled = capture === null;
+        button.title = capture === null ? reason : "";
+      }
+    };
+    update(this.channelsEl, this.singleCapture(), this.noCaptureReason());
+    update(this.snapshotChannelsEl, this.liveSnapshotCapture, "Click Snapshot first: a recording is measured on a snapshot of it");
   }
 
   /** Keeps capture details only for captures that still have results, or may get some (the ones on screen). */
@@ -2370,7 +2428,15 @@ class GraphModule extends AwicModule {
     }
     const stillPresent = this.decoders.some((d) => d.id === previous);
     this.decodeDecoderEl.value = stillPresent ? previous : (this.decoders[0]?.id ?? "");
-    this.onDecodeDecoderChanged();
+    // The list is fetched again on every visit to the tab and every reconnect.
+    // The same decoder keeps what was set up for it: this used to clear the
+    // channels and options each time.
+    if (stillPresent) {
+      this.renderDecodeRoles();
+      this.renderDecodeOptions();
+    } else {
+      this.onDecodeDecoderChanged();
+    }
   }
 
   private currentDecoderInfo(): DecoderInfo | null {
@@ -2425,6 +2491,8 @@ class GraphModule extends AwicModule {
     if (!decoder) return;
     const channels = this.decodeAvailableChannels();
     const analogChannels = this.decodeAnalogChannels();
+    const bindings = offeredBindings(this.decodeRoleBindings, channels);
+    const minus = offeredBindings(this.decodeRoleMinus, analogChannels);
     const channelSelect = (
       options: readonly { readonly channel: number; readonly label: string }[],
       selected: number | undefined,
@@ -2453,7 +2521,7 @@ class GraphModule extends AwicModule {
       const roleName = document.createElement("span");
       roleName.className = "w-10 shrink-0 font-semibold uppercase";
       roleName.textContent = role;
-      const select = channelSelect(channels, this.decodeRoleBindings.get(role), (channel) => {
+      const select = channelSelect(channels, bindings.get(role), (channel) => {
         const next = new Map(this.decodeRoleBindings);
         if (channel === undefined) next.delete(role);
         else next.set(role, channel);
@@ -2468,7 +2536,7 @@ class GraphModule extends AwicModule {
         minusName.className = "shrink-0";
         minusName.textContent = "−";
         minusName.title = "Optional: decode this role as channel − this channel (CANH − CANL)";
-        const minusSelect = channelSelect(analogChannels, this.decodeRoleMinus.get(role), (channel) => {
+        const minusSelect = channelSelect(analogChannels, minus.get(role), (channel) => {
           const next = new Map(this.decodeRoleMinus);
           if (channel === undefined) next.delete(role);
           else next.set(role, channel);
@@ -2610,15 +2678,27 @@ class GraphModule extends AwicModule {
   }
 
   private async onDecodeApplyClick(): Promise<void> {
+    const request = ++this.decodeRequest;
     const decoder = this.currentDecoderInfo();
     this.decodeErrorEl.textContent = "";
     this.decodeNoteEl.textContent = "";
+    this.decodeStartHintEl.textContent = "";
     if (!decoder) return;
-    const built = buildDecodeConfig(decoder, this.decodeRoleBindings, this.decodeOptionInputs, {
-      minus: this.decodeRoleMinus,
-      thresholdMv: this.decodeThresholdMv,
-      hysteresisMv: this.decodeHysteresisMv,
-    });
+    // Only what the form shows: after a device change it may still hold a
+    // channel, or an analog setting, that this device does not have.
+    const analogChannels = this.decodeAnalogChannels();
+    const built = buildDecodeConfig(
+      decoder,
+      offeredBindings(this.decodeRoleBindings, this.decodeAvailableChannels()),
+      this.decodeOptionInputs,
+      analogChannels.length > 0
+        ? {
+            minus: offeredBindings(this.decodeRoleMinus, analogChannels),
+            thresholdMv: this.decodeThresholdMv,
+            hysteresisMv: this.decodeHysteresisMv,
+          }
+        : {},
+    );
     if (built.status === "invalid") {
       this.decodeErrorEl.textContent = built.errors.map((e) => e.message).join("; ");
       return;
@@ -2633,7 +2713,7 @@ class GraphModule extends AwicModule {
       let origin = 0;
       let detectedRate: number | null = null;
       if (this.mode === "single") {
-        const capture = this.acqState.captureHandle;
+        const capture = this.captureIsOfSelectedDevice() ? this.acqState.captureHandle : null;
         if (!capture) {
           this.decodeErrorEl.textContent = "no capture yet — run Start first";
           return;
@@ -2644,6 +2724,7 @@ class GraphModule extends AwicModule {
           channels: [...channels],
           options: [...options],
         });
+        if (request !== this.decodeRequest) return;
         annotations = response.annotations ?? [];
         rateHz = this.effective?.cfg.rate_hz ?? this.currentRateHz();
         origin = this.captureT0Seconds;
@@ -2664,6 +2745,7 @@ class GraphModule extends AwicModule {
           t0_s: range?.t0,
           t1_s: range?.t1,
         });
+        if (request !== this.decodeRequest) return;
         annotations = response.annotations ?? [];
         rateHz = this.liveRateHz;
         this.renderDecodeNote(decodeStatusLine(response), annotations.length === 0);
@@ -2671,13 +2753,16 @@ class GraphModule extends AwicModule {
         this.decodeActive = true;
         this.decodedRange = response.truncated ? null : range;
       }
-      this.decodeAnnotations = annotations;
+      const { startsMidFrame, rest } = splitMidFrameWarning(annotations);
+      this.decodeStartHintEl.textContent = startsMidFrame ? MID_FRAME_HINT : "";
+      this.decodeAnnotations = rest;
       this.decodeRan = true;
       this.decodeOriginSeconds = origin;
       this.decodeRate = decodeRateOf(decoder, options, detectedRate);
       this.applyDecodeAnnotationsToRenderer(channels.map((c) => c.channel), rateHz);
       this.renderDecodeFrames(rateHz);
     } catch (err) {
+      if (request !== this.decodeRequest) return;
       this.decodeErrorEl.textContent = err instanceof Error ? err.message : String(err);
     }
   }
@@ -2699,6 +2784,7 @@ class GraphModule extends AwicModule {
     const lanes = distinct.map((channel) =>
       annotationLaneFor(channel, this.decodeAnnotations, rateHz, this.decodeOriginSeconds),
     );
+    this.decodeLanes = lanes;
     this.renderer?.setAnnotations(lanes);
   }
 
@@ -2817,6 +2903,7 @@ class GraphModule extends AwicModule {
   }
 
   private resetDecodeResults(): void {
+    this.decodeRequest += 1; // an answer still on its way is about what was on screen before
     this.decodeRate = null;
     this.decodeAnnotations = [];
     this.decodeActive = false;
@@ -2824,6 +2911,8 @@ class GraphModule extends AwicModule {
     this.decodedRange = null;
     this.decodeErrorEl.textContent = "";
     this.decodeNoteEl.textContent = "";
+    this.decodeStartHintEl.textContent = "";
+    this.decodeLanes = [];
     this.renderer?.setAnnotations([]);
     this.renderDecodeFrames(1);
   }

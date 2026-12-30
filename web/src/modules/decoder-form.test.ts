@@ -5,6 +5,7 @@ import {
   buildDecodeConfig,
   decodeStatusLine,
   initialOptionInputs,
+  offeredBindings,
   type OptionInputs,
   type RoleBindings,
 } from "./decoder-form";
@@ -313,6 +314,26 @@ describe("buildDecodeConfig: auto-detected rate", () => {
     expect(autoRateOptionId("uart")).toBe("baud");
     expect(autoRateOptionId("can")).toBe("bitrate");
     expect(autoRateOptionId("spi")).toBeNull();
+  });
+});
+
+describe("offeredBindings", () => {
+  it("leaves out a channel the device does not have, and keeps the rest", () => {
+    const bindings: RoleBindings = new Map([
+      ["clk", 0],
+      ["mosi", 1],
+      ["cs", 7],
+    ]);
+    const offered = offeredBindings(bindings, [{ channel: 0 }, { channel: 1 }]);
+    expect([...offered]).toEqual([
+      ["clk", 0],
+      ["mosi", 1],
+    ]);
+    expect(bindings.get("cs")).toBe(7); // the form's own choice is untouched
+  });
+
+  it("offers nothing without channels", () => {
+    expect(offeredBindings(new Map([["rx", 2]]), []).size).toBe(0);
   });
 });
 

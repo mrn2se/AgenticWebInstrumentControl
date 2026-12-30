@@ -6,6 +6,7 @@ import {
   applyStreamStarted,
   canStart,
   canStop,
+  finishedCapture,
   initialAcquisitionState,
 } from "./acquisition";
 
@@ -22,6 +23,18 @@ describe("acquisition state (server-authoritative, SPEC §11)", () => {
     expect(started.streamId).toBe(7);
     expect(started.captureHandle).toBe("capture://abc");
     expect(started.state).toBe("idle"); // still waiting on the server's acq.state push
+  });
+
+  it("offers the capture only once the server says the stream has ended", () => {
+    const started = applyStreamStarted(initialAcquisitionState(), { stream: 7, capture: "capture://abc" });
+    expect(finishedCapture(started)).toBeNull();
+    for (const state of ["armed", "running"] as const) {
+      expect(finishedCapture(applyAcqStateEvent(started, { stream: 7, state }))).toBeNull();
+    }
+    for (const state of ["stopped", "error"] as const) {
+      expect(finishedCapture(applyAcqStateEvent(started, { stream: 7, state }))).toBe("capture://abc");
+    }
+    expect(finishedCapture(applyStopped(started))).toBeNull();
   });
 
   it("adopts state only from an acq.state event matching the tracked stream id", () => {
