@@ -228,14 +228,23 @@ export function tracesToPlotlyData(traceSet: TraceSet, layout: Layout): PlotlyDa
  * (`"xaxis.range[0]"`, `"xaxis2.range[0]"`, ...); with every later panel's
  * x-axis `matches`-linked to the first (`buildPlotlyLayout` above), any one
  * of them reflects the same shared viewport, so the first pair found is
- * enough. `null` for an event that isn't a range change at all (e.g. a
- * legend click, or `xaxis.autorange` with no explicit bounds).
+ * enough. A double-click names the range as one array (back to the first
+ * view) or not at all (`"xaxis.autorange"`, fit everything); for the latter
+ * `drawn` is the range the axis has now. `null` for an event that isn't a
+ * time range change at all.
  */
-export function relayoutTimeRange(event: Readonly<Record<string, unknown>>): { t0: number; t1: number } | null {
-  for (const key of Object.keys(event)) {
-    if (!/^xaxis\d*\.range\[0\]$/.test(key)) continue;
-    const t0 = event[key];
-    const t1 = event[key.replace("[0]", "[1]")];
+export function relayoutTimeRange(
+  event: Readonly<Record<string, unknown>>,
+  drawn?: unknown,
+): { t0: number; t1: number } | null {
+  for (const [key, value] of Object.entries(event)) {
+    const what = /^xaxis\d*\.(range\[0\]|range|autorange)$/.exec(key)?.[1];
+    if (what === undefined) continue;
+    let range: unknown = value;
+    if (what === "range[0]") range = [value, event[key.replace("[0]", "[1]")]];
+    else if (what === "autorange") range = value === true ? drawn : null;
+    if (!Array.isArray(range)) continue;
+    const [t0, t1] = range as unknown[];
     if (typeof t0 === "number" && typeof t1 === "number") return { t0, t1 };
   }
   return null;

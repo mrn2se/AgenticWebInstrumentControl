@@ -732,9 +732,10 @@ impl Surveyor {
         // long after the last clock edge (57-93 us at 1 MHz on the bench):
         // then every stretch it is asserted must hold a burst, and little
         // else. A line of nothing but glitches selects no chip. Of several
-        // that fit, the one asserted for the shortest time: a line that
-        // pulses once in many transfers "holds" them all too, but only the
-        // chip select ends with each.
+        // that fit, the one asserted over the most clock edges: a display's
+        // data/command line covers all but the command bytes. Between equals,
+        // the one asserted for the shortest time: a line that pulses once in
+        // many transfers "holds" them all too, but only CS ends with each.
         let cs = (0..self.lanes.len())
             .filter(|&k| k != i && !claimed[k] && channels[k].activity != Activity::GlitchesOnly)
             .filter_map(|k| {
@@ -758,14 +759,15 @@ impl Surveyor {
                     span.saturating_sub(lane.high_samples)
                 };
                 (total > 0 && asserted as f64 >= SPI_MIN_CS_SHARE * total as f64).then_some((
+                    std::cmp::Reverse(asserted),
                     asserted_samples,
                     k,
                     active_high,
                 ))
             })
             .min();
-        let cs_active_high = cs.is_some_and(|c| c.2);
-        let cs = cs.map(|c| c.1);
+        let cs_active_high = cs.is_some_and(|c| c.3);
+        let cs = cs.map(|c| c.2);
 
         // Per data line: its edges inside clock bursts, low side and high.
         let mut data = Vec::new();
@@ -1317,6 +1319,37 @@ mod tests {
                 "CS on {cs}, alarm on {alarm}: {:?}",
                 survey.guesses
             );
+        }
+    }
+
+    /// A display's data/command line is high for the data bytes, which is
+    /// nearly all of a long transfer: asserted a little shorter than CS, over
+    /// slightly fewer clock edges.
+    #[test]
+    fn a_displays_data_command_line_is_no_chip_select() {
+        for (cs, dc) in [(4, 7), (7, 4)] {
+            for (commands, bytes) in [(1, 128), (3, 1024)] {
+                let payload: Vec<(u8, u8)> =
+                    (0..bytes).map(|i: u32| ((i * 37 + 11) as u8, 0)).collect();
+                let period = u64::from(bytes + 20) * 100;
+                let mut w = Wave::default();
+                for n in 0..20u64 {
+                    let mut t = 1_000 + n * period;
+                    w.set(t, cs, false);
+                    let spi = (0, 1, 2, None);
+                    spi_transfer(&mut w, &mut t, spi, 0, 5, 1, &payload[..commands]);
+                    w.set(t, dc, true);
+                    spi_transfer(&mut w, &mut t, spi, 0, 5, 1, &payload);
+                    w.set(t, dc, false);
+                    w.set(t + 5, cs, true);
+                }
+                let (spi, survey) = spi_guess(&w.packed(1 << cs), 1_000 + 20 * period);
+                assert!(
+                    matches!(&spi, Some(Guess::Spi { clk: 0, cs: Some(found), cs_active_high: false, .. }) if *found == cs),
+                    "CS on {cs}, D/C on {dc}, {commands}+{bytes} bytes: {:?}",
+                    survey.guesses
+                );
+            }
         }
     }
 

@@ -1340,6 +1340,7 @@ class GraphModule extends AwicModule {
     // A mount starts empty; whoever fills it says what is on screen.
     this.viewRange = null;
     this.liveLoaded = null;
+    this.renderCoverage(); // no cursors or marks over a plot that shows nothing
     const layout = this.currentLayout();
     try {
       renderer.mount(this.plotEl, layout);

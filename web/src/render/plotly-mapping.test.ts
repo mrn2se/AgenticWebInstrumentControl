@@ -287,8 +287,19 @@ describe("relayoutTimeRange", () => {
     expect(relayoutTimeRange({ "xaxis2.range[0]": 3, "xaxis2.range[1]": 4 })).toEqual({ t0: 3, t1: 4 });
   });
 
-  it("returns null for an event that carries no numeric range (e.g. an autorange toggle)", () => {
+  it("reads the array a double-click back to the first view reports", () => {
+    expect(relayoutTimeRange({ "xaxis.range": [1, 3], "xaxis2.range": [1, 3] })).toEqual({ t0: 1, t1: 3 });
+  });
+
+  it("takes the drawn range when a double-click fits everything", () => {
+    expect(relayoutTimeRange({ "xaxis.autorange": true }, [0, 5])).toEqual({ t0: 0, t1: 5 });
     expect(relayoutTimeRange({ "xaxis.autorange": true })).toBeNull();
+    expect(relayoutTimeRange({ "xaxis.autorange": false }, [0, 5])).toBeNull();
+  });
+
+  it("ignores a change of a lane's vertical range", () => {
+    expect(relayoutTimeRange({ "yaxis.range[0]": 1, "yaxis.range[1]": 2 }, [0, 5])).toBeNull();
+    expect(relayoutTimeRange({ "yaxis.autorange": true }, [0, 5])).toBeNull();
   });
 
   it("returns null for an unrelated relayout (e.g. a legend/annotation change)", () => {

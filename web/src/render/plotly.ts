@@ -54,7 +54,8 @@ export class PlotlyRenderer implements WaveformRenderer {
 
   private readonly handleRelayout = (event: PlotRelayoutEvent): void => {
     if (this.suppressRelayoutEcho) return;
-    const range = relayoutTimeRange(event as Readonly<Record<string, unknown>>);
+    const drawn = (this.el as Partial<PlotlyHTMLElement> | null)?.layout?.xaxis?.range;
+    const range = relayoutTimeRange(event as Readonly<Record<string, unknown>>, drawn);
     if (!range) return;
     this.viewport = range;
     for (const cb of this.viewportListeners) cb(range.t0, range.t1);
