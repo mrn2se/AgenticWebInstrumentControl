@@ -63,6 +63,15 @@ export function applyStopped(state: AcquisitionUiState): AcquisitionUiState {
   return { ...state, streamId: null, captureHandle: null, state: "idle" };
 }
 
+/**
+ * The capture once there is something to measure: the server files it when
+ * the stream ends, just before it says so - also after an error, with the
+ * samples that did arrive.
+ */
+export function finishedCapture(state: AcquisitionUiState): string | null {
+  return state.state === "stopped" || state.state === "error" ? state.captureHandle : null;
+}
+
 export function canStart(state: AcquisitionUiState): boolean {
   return state.state === "idle" || state.state === "stopped" || state.state === "error";
 }

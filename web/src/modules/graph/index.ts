@@ -33,6 +33,7 @@ import { buildAcqConfig, defaultCaptureMs, samplesForCapture, triggerSampleIndex
 import {
   type AcquisitionUiState,
   applyAcqStateEvent,
+  finishedCapture,
   applyStopped,
   applyStarting,
   applyStreamStarted,
@@ -351,6 +352,8 @@ class GraphModule extends AwicModule {
   private captureTrigger: TriggerMarker | null = null;
   /** The stream this tab started itself: only its configuration (`effective`) is known here. */
   private ownStreamId: number | null = null;
+  /** The device Single mode's capture was taken on: it says nothing about any other. */
+  private captureDevice: string | null = null;
   /** A redraw of `streamTraces` already scheduled; frames arriving meanwhile join it. */
   private streamDrawTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -376,6 +379,8 @@ class GraphModule extends AwicModule {
   private decodeStartHintEl!: HTMLElement;
   /** A decode has been run on what is on screen, so an empty list means "nothing found". */
   private decodeRan = false;
+  /** Counts decodes and resets, so that an answer that comes too late can be told and dropped. */
+  private decodeRequest = 0;
   /** The decode's boxes as drawn, for a renderer built anew (a return to the tab, another renderer picked). */
   private decodeLanes: readonly AnnotationLane[] = [];
   /** Live mode: the recording range the list on screen covers completely; `null` when it was cut short. */
@@ -941,7 +946,8 @@ class GraphModule extends AwicModule {
     this.mountRenderer();
     this.resetDecodeResults();
     this.renderDecodeRoles();
-    this.refreshImageControls();
+    // Its own capture, when coming back to a device that has one.
+    if (this.mode === "single") this.showStreamTraces();
     // Another device may be free, or held by a recording, right now.
     this.renderAcqStatus();
   }
@@ -1018,13 +1024,13 @@ class GraphModule extends AwicModule {
               state.control.channel,
               state.control.label,
               "analog",
-              () => this.acqState.captureHandle,
+              () => this.singleCapture(),
               () => this.effective?.calibration.find((c) => c.channel === state.control.channel)?.scale,
             ),
           );
       } else if (this.mode === "single") {
         row.append(
-          this.buildMeasureControl(state.control.channel, state.control.label, "digital", () => this.acqState.captureHandle),
+          this.buildMeasureControl(state.control.channel, state.control.label, "digital", () => this.singleCapture()),
         );
       }
 
@@ -1139,7 +1145,7 @@ class GraphModule extends AwicModule {
   /** Back in Single: the capture this tab has been collecting, in place of what Live left on the plot. */
   private showStreamTraces(): void {
     const renderer = this.renderer;
-    if (!renderer || this.streamTracesFor === null) return;
+    if (!renderer || this.streamTracesFor === null || !this.captureIsOfSelectedDevice()) return;
     const traces = this.streamTraces.snapshot();
     if (traces.length === 0) return;
     renderer.setTraces({ traces });
@@ -1408,6 +1414,7 @@ class GraphModule extends AwicModule {
         source: "single",
       });
       this.acqState = applyStreamStarted(this.acqState, started);
+      this.captureDevice = device;
       this.ownStreamId = started.stream;
       this.renderAcqStatus();
       this.resetDecodeResults(); // a fresh capture invalidates any previously decoded annotations
@@ -1424,7 +1431,6 @@ class GraphModule extends AwicModule {
       await this.ctx.ws.send("acq.stop", { stream });
       this.acqState = applyStopped(this.acqState);
       this.renderAcqStatus();
-      this.refreshImageControls(); // the capture went with the stop
     } catch {
       // Surfaced centrally via ws.errors.
     }
@@ -1467,7 +1473,7 @@ class GraphModule extends AwicModule {
       const coarse = coarseSpan(frame, spanSeconds ?? this.streamTimebaseSeconds());
       if (coarse) this.streamCoarse.push(coarse);
     }
-    if (this.mode !== "single") return;
+    if (this.mode !== "single" || !this.captureIsOfSelectedDevice()) return;
     if (!this.streamDrawn) {
       this.streamDrawn = true;
       const traces = this.streamTraces.snapshot();
@@ -1528,7 +1534,7 @@ class GraphModule extends AwicModule {
 
   /** The trigger marker belongs to a Single capture; Live has none. */
   private renderTriggerMarker(): void {
-    this.renderer?.setTrigger(this.mode === "single" ? this.captureTrigger : null);
+    this.renderer?.setTrigger(this.mode === "single" && this.captureIsOfSelectedDevice() ? this.captureTrigger : null);
   }
 
   /**
@@ -1584,7 +1590,7 @@ class GraphModule extends AwicModule {
   private drawStreamTraces(streamId: number): void {
     this.streamDrawTimer = null;
     const renderer = this.renderer;
-    if (this.mode !== "single" || this.streamTracesFor !== streamId || !renderer) return;
+    if (this.mode !== "single" || this.streamTracesFor !== streamId || !renderer || !this.captureIsOfSelectedDevice()) return;
     const startedAt = performance.now();
     const traces = this.streamTraces.snapshot();
     renderer.setTraces({ traces });
@@ -1651,6 +1657,7 @@ class GraphModule extends AwicModule {
     this.acqStatusEl.dataset.state = activity.kind;
     this.acqStatusEl.className = `truncate text-sm font-medium ${ACQ_STATUS_CLASS[activity.kind] ?? "text-awic-fg-muted"}`;
     this.renderRunStopButtons();
+    this.refreshImageControls(); // a capture that ended can be measured now
     this.renderCoverage();
     // A new capture makes the results on screen history: re-mark them.
     if (this.currentImageCapture() !== this.measurementsCurrentCapture) this.renderMeasurements();
@@ -2046,7 +2053,23 @@ class GraphModule extends AwicModule {
    * finite handle to draw.
    */
   private currentImageCapture(): string | null {
-    return this.mode === "single" ? this.acqState.captureHandle : this.liveSnapshotCapture;
+    return this.mode === "single" ? this.singleCapture() : this.liveSnapshotCapture;
+  }
+
+  private captureIsOfSelectedDevice(): boolean {
+    return this.captureDevice === this.selectedDeviceId;
+  }
+
+  /** Single mode's capture, once it has ended and if it is the selected device's. */
+  private singleCapture(): string | null {
+    return this.captureIsOfSelectedDevice() ? finishedCapture(this.acqState) : null;
+  }
+
+  /** Why `singleCapture` has nothing to offer. */
+  private noCaptureReason(): string {
+    return this.captureIsOfSelectedDevice() && this.acqState.captureHandle !== null
+      ? "Wait for the capture to end"
+      : "Run a capture first: there is nothing here yet";
   }
 
   /** Hardware channel numbers (D4 is 4, CH1 is 0), as the server's render takes them. */
@@ -2086,7 +2109,9 @@ class GraphModule extends AwicModule {
         ? "These views are drawn by an AWIC server, and the demo has none."
         : capture
           ? null
-          : "Run a capture first — there is nothing to analyze yet.";
+          : this.mode === "single"
+            ? this.noCaptureReason()
+            : "Take a snapshot first: there is nothing here yet";
     this.analyzeButtonEl.disabled = menuReason !== null;
     this.analyzeButtonEl.title = menuReason ?? "Views of this capture, each opens in a new tab";
     if (menuReason !== null) this.analyzePopover?.close();
@@ -2302,7 +2327,7 @@ class GraphModule extends AwicModule {
         button.title = capture === null ? reason : "";
       }
     };
-    update(this.channelsEl, this.acqState.captureHandle, "Run a capture first: there is nothing to measure yet");
+    update(this.channelsEl, this.singleCapture(), this.noCaptureReason());
     update(this.snapshotChannelsEl, this.liveSnapshotCapture, "Click Snapshot first: a recording is measured on a snapshot of it");
   }
 
@@ -2653,6 +2678,7 @@ class GraphModule extends AwicModule {
   }
 
   private async onDecodeApplyClick(): Promise<void> {
+    const request = ++this.decodeRequest;
     const decoder = this.currentDecoderInfo();
     this.decodeErrorEl.textContent = "";
     this.decodeNoteEl.textContent = "";
@@ -2687,7 +2713,7 @@ class GraphModule extends AwicModule {
       let origin = 0;
       let detectedRate: number | null = null;
       if (this.mode === "single") {
-        const capture = this.acqState.captureHandle;
+        const capture = this.captureIsOfSelectedDevice() ? this.acqState.captureHandle : null;
         if (!capture) {
           this.decodeErrorEl.textContent = "no capture yet — run Start first";
           return;
@@ -2698,6 +2724,7 @@ class GraphModule extends AwicModule {
           channels: [...channels],
           options: [...options],
         });
+        if (request !== this.decodeRequest) return;
         annotations = response.annotations ?? [];
         rateHz = this.effective?.cfg.rate_hz ?? this.currentRateHz();
         origin = this.captureT0Seconds;
@@ -2718,6 +2745,7 @@ class GraphModule extends AwicModule {
           t0_s: range?.t0,
           t1_s: range?.t1,
         });
+        if (request !== this.decodeRequest) return;
         annotations = response.annotations ?? [];
         rateHz = this.liveRateHz;
         this.renderDecodeNote(decodeStatusLine(response), annotations.length === 0);
@@ -2734,6 +2762,7 @@ class GraphModule extends AwicModule {
       this.applyDecodeAnnotationsToRenderer(channels.map((c) => c.channel), rateHz);
       this.renderDecodeFrames(rateHz);
     } catch (err) {
+      if (request !== this.decodeRequest) return;
       this.decodeErrorEl.textContent = err instanceof Error ? err.message : String(err);
     }
   }
@@ -2874,6 +2903,7 @@ class GraphModule extends AwicModule {
   }
 
   private resetDecodeResults(): void {
+    this.decodeRequest += 1; // an answer still on its way is about what was on screen before
     this.decodeRate = null;
     this.decodeAnnotations = [];
     this.decodeActive = false;
