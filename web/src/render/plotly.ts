@@ -1,4 +1,4 @@
-import type { PlotlyHTMLElement, PlotRelayoutEvent } from "plotly.js-dist-min";
+import type { Config, PlotlyHTMLElement, PlotRelayoutEvent } from "plotly.js-dist-min";
 import { registerRenderer } from "./registry";
 import { buildPlotlyLayout, relayoutFitted, relayoutTimeRange, tracesToPlotlyData } from "./plotly-mapping";
 import type { AnnotationLane, Layout, ThemeColors, TimeRange, TraceSet, TriggerMarker, WaveformRenderer } from "./types";
@@ -15,9 +15,15 @@ type PlotlyStatic = typeof import("plotly.js-dist-min")["default"];
 /**
  * A double-click fits what is loaded. Plotly's default goes back to the view
  * it first drew: in Live mode a placeholder at 0 s, in Single perhaps the
- * first part of a capture that was still arriving.
+ * first part of a capture that was still arriving. The "Reset axes" button does
+ * the same and has no such setting, so it is left out; "Autoscale" fits.
  */
-const PLOTLY_CONFIG = { responsive: true, displaylogo: false, doubleClick: "autosize" } as const;
+const PLOTLY_CONFIG: Partial<Config> = {
+  responsive: true,
+  displaylogo: false,
+  doubleClick: "autosize",
+  modeBarButtonsToRemove: ["resetScale2d"],
+};
 
 /**
  * SPEC §5.3, R-06: Plotly is the default renderer, loaded via dynamic
