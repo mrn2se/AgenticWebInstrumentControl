@@ -94,7 +94,7 @@ chmod +x awic-linux-x86_64
 ./awic-linux-x86_64
 ```
 
-Open <http://127.0.0.1:8080/>. SCPI listens on port 5025. `--help` lists the options. Your USB port
+Open <http://127.0.0.1:8080/>; [docs/UI-GUIDE.md](docs/UI-GUIDE.md) shows what to do there. SCPI listens on port 5025. `--help` lists the options. Your USB port
 locks are kept across restarts in `~/.local/state/awic` (or `$XDG_STATE_HOME/awic`). Distribute `THIRD-PARTY-LICENSES.txt` from the release along with the executable.
 
 ### Run it as a service
@@ -318,6 +318,7 @@ anything else that results from its use.
 
 | | |
 |---|---|
+| [docs/UI-GUIDE.md](docs/UI-GUIDE.md) | The web UI by example, with screenshots: capture, decode, trigger, record, search, measure |
 | [docs/FEATURES.md](docs/FEATURES.md) | What AWIC does, what is partial, what is planned |
 | [docs/SPECIFICATION.md](docs/SPECIFICATION.md) | How it works: drivers, recorder, protocol, decoders, views, MCP, SCPI; the design decisions (§15) |
 | [docs/CONTAINER.md](docs/CONTAINER.md) | Building and running the container image |
