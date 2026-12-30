@@ -98,12 +98,12 @@ pub trait Decoder: Send {
     /// arbitrary time — reads as an edge out of idle at its first sample: for
     /// I²C a phantom START and misaligned bytes after it. Seeded with the real
     /// levels, a decoder instead waits for the next genuine frame boundary.
-    /// A protocol without such a boundary event may ignore it (UART: a low
-    /// first sample is most likely a start bit).
+    /// UART has no such boundary event but an idle line: it decodes from the
+    /// first sample and says that what precedes the first idle may be wrong.
     fn seed(&mut self, levels: u8);
     /// [`seed`](Self::seed), for input whose first sample is `sample`
     /// rather than 0 — a decode window opened in a recording, or a live tail.
-    /// A decoder that times bus idle from the start of its input (CAN) needs
+    /// A decoder that times idle from the start of its input (CAN, UART) needs
     /// to know where that is; the others ignore it.
     fn seed_at(&mut self, sample: u64, levels: u8) {
         let _ = sample;

@@ -108,6 +108,12 @@ const OPTIONS: &[DecoderOption] = &[
 
 const CHANNELS: [ChannelRole; 1] = [ChannelRole::Rx];
 
+/// Text of the `Incomplete` annotation that precedes the first character
+/// decoded without an idle gap before it (see [`UartDecoder::seed_at`]).
+pub(crate) const MAY_START_MID_FRAME: &str =
+    "no idle before this: the input may start mid-frame, so characters up to \
+     the first idle gap may be wrong";
+
 #[derive(Debug, Clone)]
 struct FrameState {
     start_sample: u64,
@@ -136,6 +142,13 @@ pub struct UartDecoder {
     mark_level: bool,
     tracker: LevelTracker,
     phase: Phase,
+    /// `Some(first sample)` while the input has not yet shown one idle
+    /// character time, so where its frames begin is a guess.
+    unsynced_from: Option<u64>,
+    /// [`MAY_START_MID_FRAME`] has been reported.
+    warned: bool,
+    /// Since when the line has been seen at mark; only kept while unsynced.
+    mark_since: Option<u64>,
     name: String,
 }
 
@@ -170,6 +183,9 @@ impl UartDecoder {
             mark_level,
             tracker: LevelTracker::new(initial_byte),
             phase: Phase::Idle,
+            unsynced_from: None,
+            warned: false,
+            mark_since: None,
             name: format!("UART @ {} baud", cfg.baud),
         })
     }
@@ -184,6 +200,36 @@ impl UartDecoder {
             + f64::from(u8::from(self.cfg.parity != Parity::None))
             + self.cfg.stop_bits.units();
         start + (total_units * self.samples_per_bit).round() as u64
+    }
+
+    /// A start bit's edge at `sample`: one idle character time before it
+    /// proves it is one. Shorter marks occur inside a character (0xFF).
+    fn note_start_edge(&mut self, sample: u64) {
+        let idle = self
+            .mark_since
+            .take()
+            .map_or(0, |since| sample.saturating_sub(since));
+        if idle >= self.frame_end(0) {
+            self.unsynced_from = None;
+        }
+    }
+
+    /// The warning due before `ann`, if it is the first character read
+    /// without a known frame start. A break needs none: no character holds
+    /// the line at space that long, wherever the input starts.
+    fn mid_frame_warning(&mut self, ann: &Annotation) -> Option<Annotation> {
+        let from = self.unsynced_from?;
+        if self.warned || ann.kind == AnnotationKind::Break {
+            return None;
+        }
+        self.warned = true;
+        Some(Annotation {
+            start_sample: from,
+            end_sample: ann.start_sample.max(from),
+            level: LEVEL_FRAME,
+            kind: AnnotationKind::Incomplete,
+            text: MAY_START_MID_FRAME.to_string(),
+        })
     }
 
     /// Advance one frame as far as known input allows. Returns `Step::Done`
@@ -294,15 +340,20 @@ impl Decoder for UartDecoder {
         let mut out = Vec::new();
         loop {
             if matches!(self.phase, Phase::Idle) {
-                let mask = 1 << self.cfg.bit;
-                match self.tracker.next_relevant(mask) {
-                    Some((sample, _before, after)) => {
-                        let bit_is_mark = (after >> self.cfg.bit) & 1 == 1;
-                        if bit_is_mark == self.mark_level {
-                            // Transitioned into mark while idle: no-op, keep
-                            // scanning for the falling edge.
+                match self.tracker.advance() {
+                    Some((sample, before, after)) => {
+                        let is_mark =
+                            |levels: u8| ((levels >> self.cfg.bit) & 1 == 1) == self.mark_level;
+                        if is_mark(after) {
+                            // At mark while idle: keep scanning for the edge
+                            // out of it.
+                            self.mark_since.get_or_insert(sample);
                             continue;
                         }
+                        if !is_mark(before) {
+                            continue; // another channel's transition
+                        }
+                        self.note_start_edge(sample);
                         self.phase = Phase::Frame(FrameState {
                             start_sample: sample,
                             data_bits: Vec::with_capacity(self.cfg.data_bits as usize),
@@ -318,7 +369,15 @@ impl Decoder for UartDecoder {
                 unreachable!()
             };
             match self.step_frame(&mut state) {
-                Step::Done(ann) => out.push(ann),
+                Step::Done(ann) => {
+                    // The last bit sampled, where the line is known.
+                    let at = phase_center(state.start_sample, state.next_idx, self.samples_per_bit);
+                    if self.tracker.bit_at(at, self.cfg.bit) == self.mark_level {
+                        self.mark_since = Some(at);
+                    }
+                    out.extend(self.mid_frame_warning(&ann));
+                    out.push(ann);
+                }
                 Step::Pending => {
                     self.phase = Phase::Frame(state);
                     break;
@@ -328,13 +387,24 @@ impl Decoder for UartDecoder {
         out
     }
 
-    /// Deliberately ignored. A line at space (low) on the first sample is
-    /// most often a start bit — a capture that begins on one — and taking it
-    /// as one is then exactly right; input that starts mid-frame misframes
-    /// until the next idle gap whichever way it is read, because nothing on
-    /// a UART line marks a frame boundary except idle. Unlike I²C's START or
-    /// SPI's CS, there is no later event to wait for instead.
-    fn seed(&mut self, _levels: u8) {}
+    fn seed(&mut self, levels: u8) {
+        self.seed_at(0, levels);
+    }
+
+    /// The levels do not change how frames are found. A line at space (low)
+    /// on the first sample may be a start bit — a capture that begins on one
+    /// — and taking it as one is then exactly right; input that starts
+    /// mid-frame misframes until the next idle gap whichever way it is read,
+    /// because nothing on a UART line marks a frame boundary except idle.
+    /// Waiting for that gap would lose everything on a line that never
+    /// pauses, so characters before it are decoded, after one warning
+    /// ([`MAY_START_MID_FRAME`]) that they may be wrong.
+    fn seed_at(&mut self, sample: u64, levels: u8) {
+        let is_mark = ((levels >> self.cfg.bit) & 1 == 1) == self.mark_level;
+        self.unsynced_from = Some(sample);
+        self.warned = false;
+        self.mark_since = is_mark.then_some(sample);
+    }
 
     fn finish(&mut self, end_sample: u64) -> Vec<Annotation> {
         let Phase::Frame(state) = std::mem::replace(&mut self.phase, Phase::Idle) else {
@@ -702,6 +772,128 @@ mod tests {
             kinds,
             vec![AnnotationKind::Break, AnnotationKind::Data(0x41)]
         );
+    }
+
+    fn seeded(c: UartConfig, from: u64, levels: u8, t: &[Transition], end: u64) -> Vec<Annotation> {
+        let mut d = UartDecoder::new(c).unwrap();
+        d.seed_at(from, levels);
+        let mut out = d.feed(t, end);
+        out.extend(d.finish(end));
+        out
+    }
+
+    fn cfg_8n1() -> UartConfig {
+        cfg(
+            0,
+            8_000_000,
+            115_200,
+            8,
+            Parity::None,
+            StopBits::One,
+            BitOrder::Lsb,
+            false,
+        )
+    }
+
+    /// `text`, a pause, then "ok", from `skip_bits` into the first character.
+    fn window(c: &UartConfig, text: &[u8], skip_bits: f64) -> (u64, u8, Vec<Transition>, u64) {
+        let mut w = Waveform::new(c);
+        for &b in text {
+            w.send(b.into());
+        }
+        w.idle(20.0);
+        w.send(b'o'.into());
+        w.send(b'k'.into());
+        w.idle(3.0);
+        let from = (skip_bits * w.samples_per_bit) as u64;
+        let (all, end) = w.finish();
+        let levels = all.iter().rfind(|t| t.sample_index <= from).unwrap().value;
+        // As a recording window arrives: its first run starts at `from`.
+        let mut t = vec![Transition {
+            sample_index: from,
+            value: levels,
+        }];
+        t.extend(all.into_iter().filter(|t| t.sample_index > from));
+        (from, levels, t, end)
+    }
+
+    fn warnings(anns: &[Annotation]) -> usize {
+        anns.iter()
+            .filter(|a| a.text == MAY_START_MID_FRAME)
+            .count()
+    }
+
+    #[test]
+    fn input_starting_mid_frame_warns_once_and_recovers_after_idle() {
+        let c = cfg_8n1();
+        for tenths in 1..95 {
+            let (from, levels, t, end) = window(&c, b"shell 167\n", f64::from(tenths) / 10.0);
+            let anns = seeded(c, from, levels, &t, end);
+            assert_eq!(warnings(&anns), 1, "{tenths}: {anns:?}");
+            assert_eq!(anns[0].text, MAY_START_MID_FRAME);
+            assert_eq!(anns[0].start_sample, from);
+            let tail: Vec<_> = anns[anns.len() - 2..].iter().map(|a| &a.kind).collect();
+            assert_eq!(
+                tail,
+                [
+                    &AnnotationKind::Data(b'o'.into()),
+                    &AnnotationKind::Data(b'k'.into())
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn bytes_before_the_first_idle_are_kept() {
+        // Starts exactly on a start bit: right, though it cannot be known.
+        let c = cfg_8n1();
+        let (from, levels, t, end) = window(&c, b"Hi", 0.0);
+        let anns = seeded(c, from, levels, &t, end);
+        assert_eq!(warnings(&anns), 1);
+        assert_eq!(anns[1].kind, AnnotationKind::Data(b'H'.into()));
+        assert_eq!(anns[2].kind, AnnotationKind::Data(b'i'.into()));
+    }
+
+    #[test]
+    fn idle_before_the_first_character_needs_no_warning() {
+        let c = cfg_8n1();
+        for (idle, expected) in [(9.0, 1), (11.0, 0)] {
+            let mut w = Waveform::new(&c);
+            w.idle(idle);
+            w.send(b'A'.into());
+            w.idle(3.0);
+            let (t, end) = w.finish();
+            assert_eq!(warnings(&seeded(c, 0, 1, &t, end)), expected, "{idle}");
+        }
+    }
+
+    #[test]
+    fn a_break_at_the_start_is_still_a_break() {
+        // 23.6 bits at space, 3 at mark, then characters.
+        let c = cfg_8n1();
+        let mut w = Waveform::new(&c);
+        w.set_mark(false);
+        w.advance_units(23.6);
+        w.idle(3.0);
+        w.send(b'A'.into());
+        w.idle(3.0);
+        let (t, end) = w.finish();
+        let anns = seeded(c, 0, 0, &t, end);
+        assert_eq!(anns[0].kind, AnnotationKind::Break);
+        assert_eq!(anns[1].text, MAY_START_MID_FRAME);
+        assert_eq!(anns[2].kind, AnnotationKind::Data(b'A'.into()));
+    }
+
+    #[test]
+    fn a_seeded_mid_frame_start_is_chunking_invariant() {
+        let c = cfg_8n1();
+        let (from, levels, t, end) = window(&c, b"shell", 4.5);
+        let make = || {
+            let mut d = UartDecoder::new(c).unwrap();
+            d.seed_at(from, levels);
+            d
+        };
+        assert_all_split_points(&make, &t, end);
     }
 
     #[test]

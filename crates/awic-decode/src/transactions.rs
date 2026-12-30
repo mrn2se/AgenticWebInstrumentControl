@@ -8,6 +8,7 @@
 //! of annotations as it is produced and returns the transactions it
 //! completed; [`TransactionGrouper::finish`] flushes the one still open.
 
+use crate::uart::MAY_START_MID_FRAME;
 use crate::{Annotation, AnnotationKind, LEVEL_FRAME};
 
 /// Which grouping rule applies.
@@ -115,6 +116,8 @@ pub struct TransactionGrouper {
     current: Option<Transaction>,
     /// Length of the last UART frame / SPI word, the unit of the idle gap.
     unit: u64,
+    /// UART: the next burst gets the [`MAY_START_MID_FRAME`] note.
+    uart_mid_frame: bool,
     /// SPI: a ChipSelect annotation has been seen, so CS frames transfers.
     spi_has_cs: bool,
     /// I²C: NACKs after the first in the open transaction.
@@ -134,6 +137,7 @@ impl TransactionGrouper {
             protocol,
             current: None,
             unit: 0,
+            uart_mid_frame: false,
             spi_has_cs: false,
             i2c_more_nacks: 0,
             i2c_bare_starts: 0,
@@ -264,8 +268,17 @@ impl TransactionGrouper {
             self.close(done);
             return;
         }
+        if a.kind == AnnotationKind::Incomplete && a.text == MAY_START_MID_FRAME {
+            // About the characters that follow; not a frame, nor an error.
+            self.uart_mid_frame = true;
+            return;
+        }
         self.unit = a.end_sample.saturating_sub(a.start_sample).max(1);
+        let mid_frame = std::mem::take(&mut self.uart_mid_frame);
         let t = self.burst_for(a, done);
+        if mid_frame {
+            t.notes.push(MAY_START_MID_FRAME.into());
+        }
         // The frame's place in the burst, counting the frames an error
         // dropped from `data`: numbered by `data` alone, errors next to each
         // other shared one index (B-85). The sample finds it on the line.
@@ -862,6 +875,27 @@ mod tests {
             vec!["framing error in frame 4 (sample 1200), not in data".to_string()]
         );
         assert_eq!(txs[2].notes, vec!["break".to_string()]);
+    }
+
+    #[test]
+    fn a_possible_mid_frame_start_is_a_note_on_the_first_burst() {
+        use AnnotationKind::*;
+        let mut warning = ann(0, 5, LEVEL_FRAME, Incomplete);
+        warning.text = MAY_START_MID_FRAME.into();
+        let anns = [
+            warning,
+            ann(5, 105, LEVEL_FRAME, Data(0xA1)),
+            ann(105, 205, LEVEL_FRAME, Data(0x95)),
+            ann(900, 1000, LEVEL_FRAME, Data(0x41)),
+        ];
+        let mut g = TransactionGrouper::new(GroupProtocol::Uart);
+        let mut txs = g.push(&anns);
+        txs.extend(g.finish());
+        assert_eq!(txs.len(), 2, "{txs:?}");
+        assert_eq!(txs[0].data, [0xA1, 0x95]);
+        assert_eq!(txs[0].notes, [MAY_START_MID_FRAME]);
+        assert_eq!(txs[0].errors, 0);
+        assert!(txs[1].notes.is_empty());
     }
 
     #[test]
