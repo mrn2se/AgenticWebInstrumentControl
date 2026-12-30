@@ -313,8 +313,9 @@ pub fn tool_defs() -> Vec<ToolDef> {
                 millivolts; hysteresis is the total dead-band width) — only valid on analog \
                 captures, as is a channel mapping's `minus`, which makes the role's line the \
                 difference `channel - minus` (a differential pair, e.g. CANH - CANL). A channel \
-                that never moves reads as constant, and the `note` says so. `rec` is digital \
-                only; `snapshot_recording` an analog recording first. Two output shapes. \
+                that never moves reads as constant, and the `note` says so. `rec` may be \
+                an analog recording too, at most 33.5 M samples of it per call (2 s at 16 MS/s): \
+                give `t0_s` and `t1_s`. Two output shapes. \
                 `format`:\"transactions\" (best for reading a bus) returns one entry per I2C \
                 START..STOP, UART burst, SPI chip-select window, CAN frame or 1-Wire reset: {\"t_s\",\"address\",\"read\",\
                 \"data\" (hex, e.g. \"40 00 1F\"),\"count\",\"text\" (UART only),\"acked\" \

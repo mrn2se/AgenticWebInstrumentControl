@@ -54,6 +54,9 @@ const GL_LINE_STRIP = 0x0003;
 const GL_TRIANGLES = 0x0004;
 const GL_TRIANGLE_STRIP = 0x0005;
 
+/** Height of the decode boxes at the bottom of an analog lane: three rows of readable text. */
+const ANALOG_ANNOTATIONS_PX = 48;
+
 const VERTEX_SHADER = `#version 300 es
 layout(location = 0) in vec2 a_pos;
 uniform float u_xScale;
@@ -715,11 +718,12 @@ class Webgl2Renderer implements WaveformRenderer {
           if (yCss >= topCss + 22 && yCss <= bottomCss - 4) labels.push({ text: formatVolts(v, vStep), y: yCss + 4 });
         }
         ctx.restore();
+        this.drawAnnotationLane(ctx, panel.channel, Math.max(topCss, bottomCss - ANALOG_ANNOTATIONS_PX), bottomCss, cssW, 0.6);
         for (const label of labels) this.drawLabel(ctx, label.text, 4, label.y, textColor);
         this.drawLabel(ctx, `${panel.label} · ${formatVolts(vStep, vStep)}/div`, 4, topCss + 13, textColor);
         this.drawTriggerLevel(ctx, panel.channel, valueT, topCss, bottomCss, cssW, cssH);
       } else {
-        this.drawAnnotationLane(ctx, panel.channel, topCss, bottomCss, cssW);
+        this.drawAnnotationLane(ctx, panel.channel, topCss + (bottomCss - topCss) * 0.55, bottomCss, cssW, 0.85);
         this.drawLabel(ctx, panel.label, 4, topCss + 13, textColor);
       }
     });
@@ -812,9 +816,11 @@ class Webgl2Renderer implements WaveformRenderer {
   }
 
   /**
-   * Decoded annotations for one digital channel, drawn as boxes "under the
-   * traces" (SPEC §11.3): the lane's own bottom fraction of the panel row,
-   * so the level line itself stays fully visible above it. Frame (level 0)
+   * Decoded annotations for one channel, drawn as boxes "under the traces"
+   * (SPEC §11.3) from `laneTop` down. On a digital lane that is its bottom
+   * fraction, so the level line itself stays fully visible above it; an
+   * analog trace can be anywhere, so there the band is low, fixed in height
+   * and see-through (`opacity` is the boxes' background). Frame (level 0)
    * occupies the row nearest the trace, field and bit below it — coarser
    * boxes read first, finer detail only shows once there is room to draw it
    * (SPEC T21: "fields and bits as finer boxes when zoomed in").
@@ -822,15 +828,15 @@ class Webgl2Renderer implements WaveformRenderer {
   private drawAnnotationLane(
     ctx: CanvasRenderingContext2D,
     channel: number,
-    topCss: number,
+    laneTop: number,
     bottomCss: number,
     cssW: number,
+    opacity: number,
   ): void {
     if (!this.viewport) return;
     const lane = this.annotationLanes.find((l) => l.channel === channel);
     if (!lane || lane.boxes.length === 0) return;
 
-    const laneTop = topCss + (bottomCss - topCss) * 0.55;
     const laneBottom = bottomCss - 1;
     const laid = layoutAnnotations(lane.boxes, { widthPx: cssW, viewport: this.viewport });
     const background = this.theme?.background ?? "#ffffff";
@@ -841,7 +847,7 @@ class Webgl2Renderer implements WaveformRenderer {
       const { top, bottom } = levelRowBand(box.level, laneTop, laneBottom);
       const w = Math.max(box.x1 - box.x0, 1);
       ctx.fillStyle = background;
-      ctx.globalAlpha = 0.85;
+      ctx.globalAlpha = opacity;
       ctx.fillRect(box.x0, top, w, Math.max(bottom - top - 1, 1));
       ctx.globalAlpha = 1;
       ctx.strokeStyle = border;

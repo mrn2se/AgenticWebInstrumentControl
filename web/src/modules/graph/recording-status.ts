@@ -33,7 +33,7 @@ function formatSeconds(seconds: number): string {
   return `${minutes}m ${rest.toFixed(0)}s`;
 }
 
-function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -58,3 +58,8 @@ export function formatRecordingStatus(summary: RecordingSummary, list: RecListRe
 
 /** No recording yet (before the first `rec.start`/attach) — a distinct, honest message rather than blank text. */
 export const NO_RECORDING_STATUS = "not recording";
+
+/** One line about a recording the server keeps, e.g. `#3 · 12.3 s · 114.0 MB · stopped`. */
+export function storedRecordingLine(summary: RecordingSummary): string {
+  return [`#${summary.rec}`, formatSeconds(retainedSeconds(summary)), formatBytes(summary.bytes), summary.state].join(" · ");
+}

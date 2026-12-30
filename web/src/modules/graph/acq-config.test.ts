@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildAcqConfig, triggerSampleIndex, defaultCaptureMs, samplesForCapture } from "./acq-config";
+import { buildAcqConfig, triggerSampleIndex, defaultCaptureMs, defaultTriggerLevel, samplesForCapture } from "./acq-config";
 
 describe("buildAcqConfig", () => {
   it("omits the trigger when disabled", () => {
@@ -62,5 +62,25 @@ describe("samplesForCapture", () => {
 
   it("captures less time on a scope than on an analyzer", () => {
     expect(defaultCaptureMs(true)).toBeLessThan(defaultCaptureMs(false));
+  });
+});
+
+describe("defaultTriggerLevel", () => {
+  it("is halfway up a 0-3.3 V signal, where 0 V would never fire", () => {
+    expect(defaultTriggerLevel(5, { min: 0.02, max: 3.33 })).toBe(1.7);
+  });
+
+  it("keeps two decimals on a small signal", () => {
+    expect(defaultTriggerLevel(0.5, { min: 0.1, max: 0.36 })).toBe(0.23);
+  });
+
+  it("is a logic level with nothing seen, or only noise", () => {
+    expect(defaultTriggerLevel(5, null)).toBe(1.5);
+    expect(defaultTriggerLevel(5, { min: 3.26, max: 3.34 })).toBe(1.5);
+  });
+
+  it("stays inside a range too small for a logic level", () => {
+    expect(defaultTriggerLevel(1.25, null)).toBeLessThan(1.25);
+    expect(defaultTriggerLevel(0.5, null)).toBe(0.25);
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RecChannel } from "../../proto/types";
 import type { DecodedViewFrame, ViewFrameHeader } from "../../ws/view-frame";
-import { viewFrameToTraces, tracesTimeBounds } from "./view-traces";
+import { analogExtremes, viewFrameToTraces, tracesTimeBounds } from "./view-traces";
 
 function header(overrides: Partial<ViewFrameHeader>): ViewFrameHeader {
   return {
@@ -171,5 +171,17 @@ describe("viewFrameToTraces: analog-summary", () => {
     expect(traces[0].t1).toEqual([1, 2]);
     expect(traces[0].vMin).toEqual([-28, -38]);
     expect(traces[0].vMax).toEqual([22, 32]);
+  });
+});
+
+describe("analogExtremes", () => {
+  it("spans a channel's lines and envelopes, and no other channel's", () => {
+    const traces = [
+      { kind: "analog", channel: 0, label: "CH1", t: [0, 1], v: [0.1, 3.2] },
+      { kind: "analog-envelope", channel: 0, label: "CH1", t0: [1], t1: [2], vMin: [-0.2], vMax: [3] },
+      { kind: "analog", channel: 1, label: "CH2", t: [0], v: [9] },
+    ] as const;
+    expect(analogExtremes(traces, 0)).toEqual({ min: -0.2, max: 3.2 });
+    expect(analogExtremes(traces, 2)).toBeNull();
   });
 });

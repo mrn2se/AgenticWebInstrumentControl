@@ -5,6 +5,7 @@ import type { DecodedAnnotation, DecoderInfo } from "../../proto/types";
 import {
   MID_FRAME_WARNING,
   decodeRateOf,
+  looksLikeSwappedI2c,
   splitMidFrameWarning,
   summarizeDecode,
   summaryLine,
@@ -137,5 +138,23 @@ describe("unitsToHexDump", () => {
 
   it("widens every column for 9-bit words", () => {
     expect(unitsToHexDump([{ kind: "data", value: 0x1ff }, { kind: "data", value: 0x41 }], 2)).toBe("0000  1ff 041  ·A");
+  });
+});
+
+describe("looksLikeSwappedI2c", () => {
+  const of = (...kinds: DecodedAnnotation["kind"][]): DecodedAnnotation[] =>
+    kinds.map((kind, i) => ({ start_sample: i, end_sample: i, level: 0, kind, text: "" }));
+  const start = { kind: "start" } as const;
+  const address = { kind: "address", address: 0x29, read: true } as const;
+
+  it("is START after START with hardly an address", () => {
+    expect(looksLikeSwappedI2c(of(start, start, start))).toBe(true);
+    expect(looksLikeSwappedI2c(of(start, start, address, start, start))).toBe(true);
+  });
+
+  it("is not a normal bus, a single cut-off START, or silence", () => {
+    expect(looksLikeSwappedI2c(of(start, address, start, address, start))).toBe(false);
+    expect(looksLikeSwappedI2c(of(start))).toBe(false);
+    expect(looksLikeSwappedI2c([])).toBe(false);
   });
 });

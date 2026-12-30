@@ -629,12 +629,26 @@ pub fn decode_capture_range(
     t0_s: Option<f64>,
     t1_s: Option<f64>,
 ) -> Result<DecodeOutput, DecodeOpError> {
+    decode_capture_from(capture, spec, t0_s, t1_s, 0)
+}
+
+/// [`decode_capture_range`] of a capture cut out of something longer: its
+/// first sample is number `base` there, and an analog capture's results are
+/// counted from the longer one's start (`rec.decode` on an analog recording).
+pub(crate) fn decode_capture_from(
+    capture: &awic_core::Capture,
+    spec: &DecodeSpec,
+    t0_s: Option<f64>,
+    t1_s: Option<f64>,
+    base: u64,
+) -> Result<DecodeOutput, DecodeOpError> {
     let rate_hz = capture.meta.rate_hz;
     match &capture.data {
         awic_core::CaptureData::Digital {
             transitions,
             packed,
         } => {
+            debug_assert_eq!(base, 0, "a digital range is streamed, not cut out");
             reject_analog_params(spec.channels, spec.options)?;
             validate_channels(&capture.meta.channels, spec.channels)?;
             let input: Vec<awic_decode::Transition> = transitions
@@ -706,11 +720,12 @@ pub fn decode_capture_range(
                 .transitions
                 .iter()
                 .map(|t| awic_decode::Transition {
-                    sample_index: t.sample_index,
+                    sample_index: base + t.sample_index,
                     value: t.channel_mask,
                 })
                 .collect();
             let (start, end) = sample_window(rate_hz, digitized.samples, t0_s, t1_s)?;
+            let (start, end) = (base + start, base + end);
             let first = input
                 .iter()
                 .take_while(|t| t.sample_index <= start)

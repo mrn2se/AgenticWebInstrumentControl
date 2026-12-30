@@ -42,38 +42,47 @@ pub fn snapshot(
                 trigger_position: None,
             });
         }
-        RecordingKindLocal::Analog {
-            channel_count,
-            sample_bits,
-        } => {
-            let raw = entry
-                .recording
-                .read()
-                .unwrap()
-                .extract_analog(start, end)
-                .map_err(RecOpError::from)?;
-            let (channel_scale, channel_offset): (Vec<f32>, Vec<f32>) = entry
-                .channels
-                .iter()
-                .map(|c| (c.calibration.scale, c.calibration.offset))
-                .unzip();
-            manager.capture_store.insert_analog(NewAnalogCapture {
-                channels,
-                id: capture_id,
-                device: entry.device_id.clone(),
-                rate_hz: entry.rate_hz,
-                channel_count,
-                sample_bits,
-                channel_scale,
-                channel_offset,
-                raw,
-                t0_ns: 0,
-                trigger_position: None,
-            });
+        RecordingKindLocal::Analog { .. } => {
+            manager
+                .capture_store
+                .insert_analog(analog_range(entry, capture_id, start, end)?);
         }
     }
 
     Ok(RecSnapshotResult {
         capture: capture_id.to_string(),
+    })
+}
+
+/// `[start, end)` of an analog recording as a capture, with the recording's
+/// calibration. `internal_error` on a digital one.
+pub(super) fn analog_range(
+    entry: &RecordingEntry,
+    id: CaptureId,
+    start: u64,
+    end: u64,
+) -> Result<NewAnalogCapture, RecOpError> {
+    let raw = entry.read_rec().extract_analog(start, end)?;
+    let (channel_scale, channel_offset): (Vec<f32>, Vec<f32>) = entry
+        .channels
+        .iter()
+        .map(|c| (c.calibration.scale, c.calibration.offset))
+        .unzip();
+    let sample_bits = match entry.kind {
+        RecordingKindLocal::Analog { sample_bits, .. } => sample_bits,
+        RecordingKindLocal::Digital => 8,
+    };
+    Ok(NewAnalogCapture {
+        channels: entry.channels.iter().map(|c| c.channel).collect(),
+        id,
+        device: entry.device_id.clone(),
+        rate_hz: entry.rate_hz,
+        channel_count: entry.channels.len() as u8,
+        sample_bits,
+        channel_scale,
+        channel_offset,
+        raw,
+        t0_ns: 0,
+        trigger_position: None,
     })
 }

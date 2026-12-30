@@ -28,6 +28,9 @@ const LINK = "text-awic-accent underline hover:opacity-80";
 
 const BUTTON = "rounded-md border border-awic-border bg-awic-bg-raised px-2 py-1 text-xs font-medium hover:bg-awic-bg";
 
+/** Error banners on screen at once: each one pushes the page down. */
+const MAX_BANNERS = 3;
+
 /**
  * The application shell: tab navigation over registered modules, a
  * connection-state indicator, and a visible error surface for
@@ -339,12 +342,12 @@ export class AppShell extends HTMLElement {
 
   private renderErrors(errors: readonly ErrorEntry[]): void {
     this.errorsEl.replaceChildren();
-    for (const err of errors.slice(-5)) {
+    for (const err of errors.slice(-MAX_BANNERS)) {
       const row = document.createElement("div");
       row.className = "flex items-center justify-between gap-3 rounded-md bg-awic-danger-bg px-2.5 py-1.5 text-sm text-awic-danger";
 
       const text = document.createElement("span");
-      text.textContent = `[${err.code}] ${err.msg}`;
+      text.textContent = `[${err.code}] ${err.msg}${err.count > 1 ? ` ×${err.count}` : ""}`;
 
       const dismiss = document.createElement("button");
       dismiss.type = "button";
