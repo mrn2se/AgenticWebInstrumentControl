@@ -885,7 +885,8 @@ The WebGL2 renderer, `render/webgl2.ts`, no dependencies:
   visible window always shows data (in Live mode, data of the recording's retained span, whose
   newest end advances with every drawn frame, so history stays reachable).
   `setViewport()` itself is not limited. Each user change is reported through
-  `onViewportChange`. Cursors are vertical rules the graph module owns.
+  `onViewportChange`. Cursors are vertical rules the graph module owns: lines marked A and B over
+  the plot, whichever renderer draws it, each shown once its field holds a time inside the view.
 - **Fit on a new capture**: the first frame of every new Single capture sets the viewport to that
   capture, whatever was on screen before (an earlier capture, or Live), so a capture that arrives
   in one frame is never drawn off screen.
@@ -1339,7 +1340,10 @@ at least half its edges come within 16 clock pulses of a clock edge (the release
 line that merely sits still while the clock runs — an idle UART — does not. A CS released later than
 that is accepted if the clock runs in at least 90 % of its asserted stretches and the asserted time
 without the clock is at most 25 % of the time from one transfer to the next, which a slow heartbeat
-beside the bus is not. A `glitches_only` line is never a CS. CS is looked for before
+beside the bus is not. Of several lines that fit, CS is the one asserted over the most clock edges (a
+display's data/command line misses the command bytes), and between equals the one asserted for the
+shortest time: a line that pulses once in many transfers holds them all too, but only CS ends with
+each. A `glitches_only` line is never a CS. CS is looked for before
 the data lines, because its release follows the last clock edge as closely as a data change does.
 The guess is `spi {clk, data, cs, cs_active_high, mode, clock_hz, undersampled}`: `data` lists MOSI and MISO
 without saying which is which — both are clocked by the same edges, and only the board knows who
