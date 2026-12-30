@@ -179,6 +179,37 @@ pub struct Capture {
     pub data: CaptureData,
 }
 
+/// The capture itself, without storing it: `rec.decode` thresholds a range of
+/// an analog recording this way and must not push a user's capture out of the
+/// ring for it.
+impl From<NewAnalogCapture> for Capture {
+    fn from(input: NewAnalogCapture) -> Self {
+        let encoding = if input.sample_bits <= 8 {
+            Encoding::U8Interleaved
+        } else {
+            Encoding::I16
+        };
+        Capture {
+            id: input.id,
+            meta: CaptureMeta {
+                device: input.device,
+                rate_hz: input.rate_hz,
+                channel_count: input.channel_count,
+                channels: input.channels,
+                encoding,
+                t0_ns: input.t0_ns,
+                trigger_position: input.trigger_position,
+            },
+            data: CaptureData::Analog {
+                raw: input.raw,
+                sample_bits: input.sample_bits,
+                channel_scale: input.channel_scale,
+                channel_offset: input.channel_offset,
+            },
+        }
+    }
+}
+
 /// Builds the transition list for a packed-digital sample buffer: one entry
 /// each time the packed byte changes value, recording the sample index and
 /// the new channel state.
@@ -339,28 +370,9 @@ impl CaptureStore {
     }
 
     pub fn insert_analog(&self, input: NewAnalogCapture) -> CaptureId {
-        let encoding = if input.sample_bits <= 8 {
-            Encoding::U8Interleaved
-        } else {
-            Encoding::I16
-        };
-        let meta = CaptureMeta {
-            device: input.device,
-            rate_hz: input.rate_hz,
-            channel_count: input.channel_count,
-            channels: input.channels,
-            encoding,
-            t0_ns: input.t0_ns,
-            trigger_position: input.trigger_position,
-        };
-        let data = CaptureData::Analog {
-            raw: input.raw,
-            sample_bits: input.sample_bits,
-            channel_scale: input.channel_scale,
-            channel_offset: input.channel_offset,
-        };
-        self.insert_with_id(input.id, meta, data);
-        input.id
+        let Capture { id, meta, data } = input.into();
+        self.insert_with_id(id, meta, data);
+        id
     }
 
     pub fn insert_digital(&self, input: NewDigitalCapture) -> CaptureId {

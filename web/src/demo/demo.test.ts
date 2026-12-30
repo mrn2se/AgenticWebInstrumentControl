@@ -288,6 +288,8 @@ describe("the simulated server", () => {
     const found = await call(client.send("rec.search", { rec: rec.rec, pattern: "CH2 rising 0V", max_matches: 3 }));
     expect(found.matches[1]!.t_s - found.matches[0]!.t_s).toBeCloseTo(0.0001, 5);
     expect(found.matches[2]!.t_s - found.matches[1]!.t_s).toBeCloseTo(0.0001, 5);
+    const above = await call(client.send("rec.search", { rec: rec.rec, pattern: "CH2 >0V", max_matches: 3 }));
+    expect(above.matches).toEqual(found.matches);
     const never = await call(client.send("rec.search", { rec: rec.rec, pattern: "CH2 rising 4.5V" }));
     expect(never.matches).toEqual([]);
     await call(client.send("rec.stop", { rec: rec.rec }));

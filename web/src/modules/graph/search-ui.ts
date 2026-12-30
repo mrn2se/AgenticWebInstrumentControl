@@ -76,3 +76,8 @@ export function formatWaitOutcome(outcome: WaitOutcome): string {
     }
   }
 }
+
+/** Patterns that work on the channel named `name` (SPEC §2.9.1): an analog one needs a voltage, a digital one refuses it. */
+export function patternExamples(name: string, analog: boolean): readonly string[] {
+  return analog ? [`${name} falling 1.5V`, `${name} >1.5V`] : [`${name} rising`, `${name} f=1k 100010x101`];
+}

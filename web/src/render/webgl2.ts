@@ -2,7 +2,7 @@ import { registerRenderer } from "./registry";
 import { panelIndex } from "./plotly-mapping";
 import type { AnnotationLane, Layout, ThemeColors, TimeRange, Trace, TraceSet, TriggerMarker, WaveformRenderer } from "./types";
 import { RendererUnavailableError } from "./types";
-import { layoutAnnotations, levelRowBand } from "./annotation-layout";
+import { layoutAnnotations, levelRowBand, mergeNarrowBoxes } from "./annotation-layout";
 import { channelColor, type RgbaFloat } from "./channel-colors";
 import {
   buildAnalogEnvelopeOutlineVertices,
@@ -53,6 +53,13 @@ const GL_LINES = 0x0001;
 const GL_LINE_STRIP = 0x0003;
 const GL_TRIANGLES = 0x0004;
 const GL_TRIANGLE_STRIP = 0x0005;
+
+/** Height of the decode boxes at the bottom of an analog lane: three rows of readable text. */
+const ANALOG_ANNOTATIONS_PX = 48;
+/** Narrower decode boxes over an analog trace are joined with their neighbours. */
+const MIN_ANALOG_BOX_PX = 4;
+/** Height of the time labels along the plot's bottom edge. */
+const TIME_LABELS_PX = 16;
 
 const VERTEX_SHADER = `#version 300 es
 layout(location = 0) in vec2 a_pos;
@@ -715,11 +722,15 @@ class Webgl2Renderer implements WaveformRenderer {
           if (yCss >= topCss + 22 && yCss <= bottomCss - 4) labels.push({ text: formatVolts(v, vStep), y: yCss + 4 });
         }
         ctx.restore();
+        // The bottom lane's boxes stay above the time labels.
+        const bandBottom = i === panelCount - 1 ? bottomCss - TIME_LABELS_PX : bottomCss;
+        const bandHeight = Math.min(ANALOG_ANNOTATIONS_PX, (bottomCss - topCss) * 0.4);
+        this.drawAnnotationLane(ctx, panel.channel, bandBottom - bandHeight, bandBottom, cssW, true);
         for (const label of labels) this.drawLabel(ctx, label.text, 4, label.y, textColor);
         this.drawLabel(ctx, `${panel.label} · ${formatVolts(vStep, vStep)}/div`, 4, topCss + 13, textColor);
         this.drawTriggerLevel(ctx, panel.channel, valueT, topCss, bottomCss, cssW, cssH);
       } else {
-        this.drawAnnotationLane(ctx, panel.channel, topCss, bottomCss, cssW);
+        this.drawAnnotationLane(ctx, panel.channel, topCss + (bottomCss - topCss) * 0.55, bottomCss, cssW, false);
         this.drawLabel(ctx, panel.label, 4, topCss + 13, textColor);
       }
     });
@@ -812,9 +823,11 @@ class Webgl2Renderer implements WaveformRenderer {
   }
 
   /**
-   * Decoded annotations for one digital channel, drawn as boxes "under the
-   * traces" (SPEC §11.3): the lane's own bottom fraction of the panel row,
-   * so the level line itself stays fully visible above it. Frame (level 0)
+   * Decoded annotations for one channel, drawn as boxes "under the traces"
+   * (SPEC §11.3) from `laneTop` down. On a digital lane that is its bottom
+   * fraction, so the level line itself stays fully visible above it; an
+   * analog trace can be anywhere, so there the band is low, fixed in height
+   * and see-through (`overTrace`), with unreadable boxes joined. Frame (level 0)
    * occupies the row nearest the trace, field and bit below it — coarser
    * boxes read first, finer detail only shows once there is room to draw it
    * (SPEC T21: "fields and bits as finer boxes when zoomed in").
@@ -822,17 +835,18 @@ class Webgl2Renderer implements WaveformRenderer {
   private drawAnnotationLane(
     ctx: CanvasRenderingContext2D,
     channel: number,
-    topCss: number,
+    laneTop: number,
     bottomCss: number,
     cssW: number,
+    overTrace: boolean,
   ): void {
     if (!this.viewport) return;
     const lane = this.annotationLanes.find((l) => l.channel === channel);
     if (!lane || lane.boxes.length === 0) return;
 
-    const laneTop = topCss + (bottomCss - topCss) * 0.55;
     const laneBottom = bottomCss - 1;
-    const laid = layoutAnnotations(lane.boxes, { widthPx: cssW, viewport: this.viewport });
+    const boxes = layoutAnnotations(lane.boxes, { widthPx: cssW, viewport: this.viewport });
+    const laid = overTrace ? mergeNarrowBoxes(boxes, MIN_ANALOG_BOX_PX) : boxes;
     const background = this.theme?.background ?? "#ffffff";
     const border = this.theme?.border ?? "#d8d8dc";
     const foreground = this.theme?.foreground ?? "#18181b";
@@ -841,12 +855,13 @@ class Webgl2Renderer implements WaveformRenderer {
       const { top, bottom } = levelRowBand(box.level, laneTop, laneBottom);
       const w = Math.max(box.x1 - box.x0, 1);
       ctx.fillStyle = background;
-      ctx.globalAlpha = 0.85;
+      ctx.globalAlpha = overTrace ? 0.6 : 0.85;
       ctx.fillRect(box.x0, top, w, Math.max(bottom - top - 1, 1));
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = overTrace ? 0.7 : 1;
       ctx.strokeStyle = border;
       ctx.lineWidth = 1;
       ctx.strokeRect(box.x0 + 0.5, top + 0.5, Math.max(w - 1, 0), Math.max(bottom - top - 2, 0));
+      ctx.globalAlpha = 1;
       if (box.showLabel) {
         ctx.fillStyle = foreground;
         ctx.save();

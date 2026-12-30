@@ -124,6 +124,8 @@ pub struct RecordingEntry {
     waiters: StdMutex<Vec<Arc<wait::Waiter>>>,
     decode_listeners: StdMutex<Vec<Arc<decode_feed::DecodeListener>>>,
     started_at: Instant,
+    /// The same moment on the wall clock, Unix ms (`RecordingSummary::started_ms`).
+    started_ms: u64,
     /// Spans the device was being reset in after a stall, filled with the
     /// last level (B-25); see `ingest.rs`.
     gaps: StdMutex<Vec<awic_proto::RecGap>>,
@@ -313,6 +315,7 @@ impl RecordingEntry {
                 self.ratio()
             },
             state: self.state(),
+            started_ms: Some(self.started_ms),
             msg: self.error_message(),
             gaps: self.gaps.lock().unwrap().clone(),
         }
@@ -586,6 +589,9 @@ impl RecorderManager {
             waiters: StdMutex::new(Vec::new()),
             decode_listeners: StdMutex::new(Vec::new()),
             started_at: Instant::now(),
+            started_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64),
             gaps: StdMutex::new(Vec::new()),
             resumes: AtomicU32::new(0),
         });

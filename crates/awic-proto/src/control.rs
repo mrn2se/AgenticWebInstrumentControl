@@ -291,9 +291,11 @@ pub enum Request {
     },
 
     /// Decodes a protocol over `[t0_s, t1_s)` of a recording (SPECIFICATION.md
-    /// §6), streamed through the decoder in bounded windows rather than
-    /// materializing the whole range. `t0_s`/`t1_s` default to the retained
-    /// span, same convention as `rec.search`.
+    /// §6). A digital range is streamed through the decoder in bounded
+    /// windows; an analog one is cut out whole and thresholded, so it is at
+    /// most 32 Mi samples (`extract_too_large` beyond that). `t0_s`/`t1_s`
+    /// default to the retained span, same convention as `rec.search`, which on
+    /// a longer analog recording is too much: give them there.
     #[serde(rename = "rec.decode")]
     RecDecode {
         v: u8,

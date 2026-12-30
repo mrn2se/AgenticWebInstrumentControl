@@ -344,12 +344,19 @@ impl Window {
         // The window starts `pre` frames before the edge, and the edge is
         // frame `seen` of the stream.
         let first = self.seen - self.pre as u64;
-        let t0 = self.t0_ns.unwrap_or(0) + first * 1_000_000_000 / self.rate_hz;
+        let t0 = self.t0_ns.unwrap_or(0) + frames_to_ns(first, self.rate_hz);
         Feed::Done {
             bytes: self.out.take().unwrap_or_default(),
             t0_ns: t0,
         }
     }
+}
+
+/// How long `frames` take. Never frames times whole nanoseconds per frame: at
+/// 16 MS/s that is 62 for 62.5, and a capture's chunks were placed 0.8 % too
+/// early, 65 us off a decode of the same samples after 8 ms.
+fn frames_to_ns(frames: u64, rate_hz: u64) -> u64 {
+    (u128::from(frames) * 1_000_000_000 / u128::from(rate_hz.max(1))) as u64
 }
 
 /// Runs the trigger between the driver's sink (`driver_rx`) and the
@@ -403,7 +410,6 @@ pub async fn run(
         tracing::warn!(stream, %err, "instrument.stop() after software trigger failed");
     }
     let frame_bytes = bytes.len() / samples.max(1) as usize;
-    let ns_per_frame = 1_000_000_000 / rate_hz.max(1);
     for (i, piece) in bytes
         .chunks(OUT_CHUNK_FRAMES * frame_bytes.max(1))
         .enumerate()
@@ -412,7 +418,7 @@ pub async fn run(
             encoding: w.encoding(),
             channel_count: w.channel_count(),
             sample_count: (piece.len() / frame_bytes.max(1)) as u32,
-            t0_ns: t0_ns + (i * OUT_CHUNK_FRAMES) as u64 * ns_per_frame,
+            t0_ns: t0_ns + frames_to_ns((i * OUT_CHUNK_FRAMES) as u64, rate_hz),
             data: Bytes::copy_from_slice(piece),
         };
         if out.send(chunk).await.is_err() {
@@ -494,6 +500,14 @@ mod tests {
         // ...and it is stream frame 50, so the window starts at frame 18.
         assert_eq!(bytes[0], 18);
         assert_eq!(t0_ns, 18_000);
+    }
+
+    #[test]
+    fn times_do_not_drift_at_rates_without_whole_nanoseconds() {
+        assert_eq!(frames_to_ns(152_476, 16_000_000), 9_529_750);
+        assert_eq!(frames_to_ns(48_000_000, 48_000_000), 1_000_000_000);
+        // Ten minutes of waiting for a trigger at 48 MS/s.
+        assert_eq!(frames_to_ns(28_800_000_000, 48_000_000), 600_000_000_000);
     }
 
     #[test]

@@ -267,6 +267,11 @@ export class TraceAccumulator {
     }
   }
 
+  /** The traces so far without copying them: to read now, not to keep. */
+  current(): readonly Trace[] {
+    return this.traces;
+  }
+
   /** The traces so far, as copies a renderer may keep while more frames arrive. */
   snapshot(): Trace[] {
     return this.traces.map(copyTrace);

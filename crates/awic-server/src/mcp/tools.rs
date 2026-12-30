@@ -311,10 +311,11 @@ pub fn tool_defs() -> Vec<ToolDef> {
                 says when one side of a difference never moves (a probe off its wire). \
                 Override it with the options `threshold_mv` and `hysteresis_mv` (integer \
                 millivolts; hysteresis is the total dead-band width) — only valid on analog \
-                captures, as is a channel mapping's `minus`, which makes the role's line the \
+                captures and recordings, as is a channel mapping's `minus`, which makes the role's line the \
                 difference `channel - minus` (a differential pair, e.g. CANH - CANL). A channel \
-                that never moves reads as constant, and the `note` says so. `rec` is digital \
-                only; `snapshot_recording` an analog recording first. Two output shapes. \
+                that never moves reads as constant, and the `note` says so. `rec` may be \
+                an analog recording too, at most 33.5 M samples of it per call (2 s at 16 MS/s): \
+                give `t0_s` and `t1_s`. Two output shapes. \
                 `format`:\"transactions\" (best for reading a bus) returns one entry per I2C \
                 START..STOP, UART burst, SPI chip-select window, CAN frame or 1-Wire reset: {\"t_s\",\"address\",\"read\",\
                 \"data\" (hex, e.g. \"40 00 1F\"),\"count\",\"text\" (UART only),\"acked\" \
@@ -363,13 +364,13 @@ pub fn tool_defs() -> Vec<ToolDef> {
                             "properties": {
                                 "role": {"type":"string","enum":["rx","scl","sda","clk","mosi","miso","cs","can","owr"]},
                                 "channel": {"type":"integer","minimum":0,"maximum":255},
-                                "minus": {"type":"integer","minimum":0,"maximum":255,"description":"Analog capture only: the role's line is `channel - minus` (differential)"}
+                                "minus": {"type":"integer","minimum":0,"maximum":255,"description":"Analog captures and recordings only: the role's line is `channel - minus` (differential)"}
                             },
                             "required": ["role","channel"]
                         }
                     })),
                     ("options", json!({
-                        "type":"array","description":"Overrides for this decoder's default options (see list_decoders). On analog captures also `threshold_mv` and `hysteresis_mv` (integer millivolts)",
+                        "type":"array","description":"Overrides for this decoder's default options (see list_decoders). On analog captures and recordings also `threshold_mv` and `hysteresis_mv` (integer millivolts)",
                         "items": {
                             "type":"object",
                             "properties": {

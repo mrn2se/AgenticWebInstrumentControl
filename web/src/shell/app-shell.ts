@@ -28,6 +28,9 @@ const LINK = "text-awic-accent underline hover:opacity-80";
 
 const BUTTON = "rounded-md border border-awic-border bg-awic-bg-raised px-2 py-1 text-xs font-medium hover:bg-awic-bg";
 
+/** Error banners on screen at once: each one pushes the page down. */
+const MAX_BANNERS = 3;
+
 /**
  * The application shell: tab navigation over registered modules, a
  * connection-state indicator, and a visible error surface for
@@ -51,6 +54,7 @@ export class AppShell extends HTMLElement {
   private statusDotEl!: HTMLElement;
   private statusLabelEl!: HTMLElement;
   private errorsEl!: HTMLElement;
+  private renderedErrors: readonly ErrorEntry[] | null = null;
   private themeSwitchEl!: HTMLElement;
 
   private ctx: ModuleContext | null = null;
@@ -78,7 +82,7 @@ export class AppShell extends HTMLElement {
         </span>
         <div id="theme-switch" class="${SEGMENT_TRACK}" role="group" aria-label="Theme"></div>
       </header>
-      <div id="errors" class="flex flex-col gap-1 px-4 py-2 empty:hidden"></div>
+      <div id="errors" role="log" aria-live="polite" aria-label="Errors" class="flex flex-col gap-1 px-4 py-2 empty:hidden"></div>
       <main id="content" class="flex min-h-0 flex-1 flex-col"></main>
       <dialog id="about" aria-labelledby="about-title" class="m-auto w-[min(32rem,calc(100vw-2rem))] rounded-lg border border-awic-border bg-awic-bg-raised p-0 text-awic-fg backdrop:bg-black/50">
         <div class="p-5">
@@ -338,13 +342,23 @@ export class AppShell extends HTMLElement {
   }
 
   private renderErrors(errors: readonly ErrorEntry[]): void {
+    // Every store update comes through here; the banners change with the list only.
+    if (errors === this.renderedErrors) return;
+    this.renderedErrors = errors;
     this.errorsEl.replaceChildren();
-    for (const err of errors.slice(-5)) {
+    const hidden = errors.length - MAX_BANNERS;
+    if (hidden > 0) {
+      const more = document.createElement("p");
+      more.className = "m-0 px-2.5 text-xs text-awic-fg-muted";
+      more.textContent = `${hidden} earlier error${hidden === 1 ? "" : "s"}, shown as you dismiss these`;
+      this.errorsEl.appendChild(more);
+    }
+    for (const err of errors.slice(-MAX_BANNERS)) {
       const row = document.createElement("div");
       row.className = "flex items-center justify-between gap-3 rounded-md bg-awic-danger-bg px-2.5 py-1.5 text-sm text-awic-danger";
 
       const text = document.createElement("span");
-      text.textContent = `[${err.code}] ${err.msg}`;
+      text.textContent = `[${err.code}] ${err.msg}${err.count > 1 ? ` ×${err.count}` : ""}`;
 
       const dismiss = document.createElement("button");
       dismiss.type = "button";

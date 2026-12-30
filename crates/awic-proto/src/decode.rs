@@ -432,7 +432,8 @@ pub struct RecDecodeResult {
     /// either bound was omitted — same convention as `RecSearchResult::searched`.
     pub decoded: crate::SearchedRange,
     /// Set when the recording is no longer live: when it ended and why, so
-    /// a result that stops short of "now" says so (live test B-24).
+    /// a result that stops short of "now" says so (live test B-24). On an
+    /// analog recording always, starting with the thresholds used.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub note: Option<String>,
 }

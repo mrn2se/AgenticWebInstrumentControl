@@ -206,13 +206,17 @@ test points, for trying AWIC, and for demos, with no hardware (crate `awic-sim`)
   search box, Analyze menu. WebGL2 renderer by default, Plotly selectable.
 - The plot marks data still loading, how much more there is on either side, where the data ends, and
   time that was never recorded.
-- Single captures a chosen time (200 ms on an analyzer, 2 ms on a scope by default); its Start takes
+- Single captures a chosen time (200 ms on an analyzer, 20 ms on a scope by default); its Start takes
   over from this tab's own Live recording. Each mode shows its last data again on return.
 - Graph plot: wheel/pinch zoom, sideways swipe or Shift+wheel pan, drag, double-click fit; zoom and
   pan stay within the data. Volt grid and V/div per analog lane, a trigger marker (time and level)
   on triggered captures, labels that stay readable over traces, a hint on the empty plot. A new
   Single capture is always fitted into view; Live zooming keeps the old traces until new data
   arrives.
+- An analog trigger's level is halfway up the signal last captured until one is set (1.5 V before any).
+- Decode works on analog captures and recordings, with the decoded bytes under the waveform
+  (WebGL2 renderer).
+- Live lists the recordings on the server, with device and size, and deletes ended ones.
 - Measurements grouped per capture with time, rate and length; earlier captures marked; SI
   prefixes and no more digits than the converter resolves.
 - Decode panel: one row per transaction with its address and bytes; a click shows that transaction

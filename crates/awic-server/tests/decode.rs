@@ -320,6 +320,94 @@ async fn rec_decode_over_a_range_recovers_the_fake_uart_message() {
     let _ = ok_request(&mut ws, 3, json!({ "op": "rec.stop", "rec": rec })).await;
 }
 
+/// `rec.decode` on an analog recording thresholds the range itself: the same
+/// answer as a snapshot of that range and `capture.decode`, counted from the
+/// recording's start, and no capture left behind.
+#[tokio::test]
+async fn rec_decode_on_an_analog_recording_matches_decoding_its_snapshot() {
+    let (url, _server) = spawn_server("").await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url)
+        .await
+        .expect("connect");
+    let start = ok_request(
+        &mut ws,
+        1,
+        json!({
+            "op": "rec.start", "device": analog_device(),
+            "cfg": { "rate_hz": 1_000_000, "channels": [0], "samples": 0, "continuous": true }
+        }),
+    )
+    .await;
+    let rec = start["rec"].as_u64().unwrap() as u16;
+    for attempt in 0..100 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let list = ok_request(&mut ws, 100 + attempt, json!({ "op": "rec.list" })).await;
+        if list["recordings"][0]["head_sample"].as_u64().unwrap_or(0) >= 30_000 {
+            break;
+        }
+    }
+    let _ = ok_request(&mut ws, 2, json!({ "op": "rec.stop", "rec": rec })).await;
+
+    // A sine at 1 kHz is a line toggling every 500 us: at 2000 Bd its start
+    // bits and data bits are real ones.
+    let options = json!([{ "id": "baud", "value": 2000 }]);
+    let (t0, t1) = (0.0052, 0.0252);
+    let live = ok_request(
+        &mut ws,
+        3,
+        json!({
+            "op": "rec.decode", "rec": rec, "decoder": "uart",
+            "channels": uart_channels(0), "options": options, "t0_s": t0, "t1_s": t1
+        }),
+    )
+    .await;
+    let snap = ok_request(
+        &mut ws,
+        4,
+        json!({ "op": "rec.snapshot", "rec": rec, "t0_s": t0, "t1_s": t1 }),
+    )
+    .await;
+    let capture = ok_request(
+        &mut ws,
+        5,
+        json!({
+            "op": "capture.decode", "capture": snap["capture"], "decoder": "uart",
+            "channels": uart_channels(0), "options": options
+        }),
+    )
+    .await;
+
+    let live_list = live["annotations"].as_array().unwrap();
+    let capture_list = capture["annotations"].as_array().unwrap();
+    assert!(!data_bytes(live_list).is_empty(), "{live:?}");
+    assert_eq!(live_list.len(), capture_list.len());
+    for (a, b) in live_list.iter().zip(capture_list) {
+        assert_eq!(a["text"], b["text"]);
+        for edge in ["start_sample", "end_sample"] {
+            assert_eq!(
+                a[edge].as_u64().unwrap(),
+                b[edge].as_u64().unwrap() + 5_200,
+                "{a:?} against {b:?}"
+            );
+        }
+    }
+    let note = live["note"].as_str().expect("how it was thresholded");
+    assert!(note.starts_with("analog: CH1 threshold"), "{note}");
+    assert_eq!(live["decoded"]["t0_s"], json!(t0));
+
+    // Only channels that were recorded.
+    let err = err_request(
+        &mut ws,
+        6,
+        json!({
+            "op": "rec.decode", "rec": rec, "decoder": "uart",
+            "channels": uart_channels(1), "options": options
+        }),
+    )
+    .await;
+    assert!(err.msg.contains('1'), "{err:?}");
+}
+
 /// `max_annotations` bounds the result and reports how many were omitted
 /// (SPEC T21: "say how many were omitted").
 #[tokio::test]

@@ -43,11 +43,12 @@ export function buildAcqConfig(form: AcqFormState): AcqConfig {
 /**
  * How long a Single capture lasts unless the user says otherwise, ms. It used
  * to be 1024 samples - 64 µs at an analyzer's top rate, flat lines on nearly
- * every bus. A scope's is shorter: its samples are drawn one by one, and
- * at 48 MS/s even 10 ms took up to 3 s to appear.
+ * every bus. A scope's is shorter, since its samples are drawn one by one, but
+ * long enough to meet a sensor that is read every 10 ms: at 2 ms, 2 of 8
+ * captures of such a bus had anything on it.
  */
 export function defaultCaptureMs(analog: boolean): number {
-  return analog ? 2 : 200;
+  return analog ? 20 : 200;
 }
 
 /** The samples a capture of `ms` milliseconds takes; `fallbackMs` stands in for an empty or impossible entry. */
@@ -64,4 +65,25 @@ export function samplesForCapture(ms: number, rateHz: number, fallbackMs: number
  */
 export function triggerSampleIndex(samples: number): number {
   return Math.floor(samples / 2);
+}
+
+/** A level most logic crosses, 1.8 V to 5 V, V. */
+const LOGIC_LEVEL_V = 1.5;
+/** A smaller swing than this share of the range is noise or a flat line, not a signal to put a level through. */
+const MIN_SWING_OF_RANGE = 0.05;
+
+/**
+ * The trigger level until the user sets one, V: halfway between the lowest and
+ * highest voltage the channel has shown (`seen`), else a usual logic level, or
+ * half the range on one too small for that. It used to be 0 V, which a 0-3.3 V
+ * line never crosses, so the trigger never fired.
+ */
+export function defaultTriggerLevel(rangeV: number, seen: { readonly min: number; readonly max: number } | null): number {
+  if (seen) {
+    // Only the part the range can read: a level beyond it is never crossed.
+    const min = Math.max(seen.min, -rangeV);
+    const max = Math.min(seen.max, rangeV);
+    if (max - min >= MIN_SWING_OF_RANGE * rangeV) return Number(((min + max) / 2).toFixed(max - min >= 1 ? 1 : 2));
+  }
+  return rangeV > LOGIC_LEVEL_V ? LOGIC_LEVEL_V : Number((rangeV / 2).toFixed(2));
 }

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tokio::sync::{mpsc, Mutex as AsyncMutex};
+use tokio::sync::{mpsc, Mutex as AsyncMutex, Semaphore};
 
 use awic_core::{measure_capture, read_capture_window, CaptureId, SampleSink};
 use awic_proto::{
@@ -20,6 +20,36 @@ use crate::state::{AppState, StreamHandle};
 use crate::stream::{forward_stream, CaptureRecorder};
 use crate::terminal::TerminalError;
 use crate::ws::WsOut;
+
+/// Decodes running at once. A long analog range takes seconds of CPU; more of them wait here
+/// instead of piling up on the machine.
+static DECODES: Semaphore = Semaphore::const_new(2);
+/// Snapshots only copy, so they do not wait behind decodes.
+static SNAPSHOTS: Semaphore = Semaphore::const_new(2);
+
+/// Runs a decode or a snapshot off the async workers, which also drive the instruments and
+/// every connection. `None` when it panicked.
+async fn run_limited<T: Send + 'static>(
+    limit: &'static Semaphore,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let permit = limit.acquire().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .inspect_err(|err| tracing::error!(%err, "decode or snapshot failed"))
+    .ok()
+}
+
+fn decode_failed(id: u32) -> Response {
+    Response::err(
+        id,
+        "internal_error",
+        "the request failed; see the server log",
+    )
+}
 
 /// One `/ws` connection's own record of which terminal sessions it has
 /// joined, keyed by `session_id`, valued by the subscriber id
@@ -799,18 +829,23 @@ pub async fn handle_request_with_origin(
                     state.capture_store().missing_error(&capture_id, &capture),
                 );
             };
-            let spec = crate::decode::DecodeSpec {
-                decoder,
-                channels: &channels,
-                options: &options,
-                max_annotations,
-                max_level,
-                format,
-                max_bytes,
-                fold,
-            };
-            match crate::decode::decode_capture_range(&stored, &spec, t0_s, t1_s) {
-                Ok(mut out) => {
+            let decoded = run_limited(&DECODES, move || {
+                let spec = crate::decode::DecodeSpec {
+                    decoder,
+                    channels: &channels,
+                    options: &options,
+                    max_annotations,
+                    max_level,
+                    format,
+                    max_bytes,
+                    fold,
+                };
+                crate::decode::decode_capture_range(&stored, &spec, t0_s, t1_s)
+            })
+            .await;
+            match decoded {
+                None => decode_failed(id),
+                Some(Ok(mut out)) => {
                     let (annotations, transactions) = out.take_lists();
                     Response::ok(
                         id,
@@ -827,7 +862,7 @@ pub async fn handle_request_with_origin(
                         }),
                     )
                 }
-                Err(err) => Response::err(id, err.code, err.msg),
+                Some(Err(err)) => Response::err(id, err.code, err.msg),
             }
         }
 
@@ -850,19 +885,24 @@ pub async fn handle_request_with_origin(
                 let err = crate::recorder::RecOpError::not_found(rec);
                 return Response::err(id, err.code, err.msg);
             };
-            let spec = crate::decode::DecodeSpec {
-                decoder,
-                channels: &channels,
-                options: &options,
-                max_annotations,
-                max_level,
-                format,
-                max_bytes,
-                fold,
-            };
-            match crate::recorder::decode::decode(&entry, &spec, t0_s, t1_s) {
-                Ok(result) => Response::ok(id, ResponseResult::RecDecode(result)),
-                Err(err) => Response::err(id, err.code, err.msg),
+            let decoded = run_limited(&DECODES, move || {
+                let spec = crate::decode::DecodeSpec {
+                    decoder,
+                    channels: &channels,
+                    options: &options,
+                    max_annotations,
+                    max_level,
+                    format,
+                    max_bytes,
+                    fold,
+                };
+                crate::recorder::decode::decode(&entry, &spec, t0_s, t1_s)
+            })
+            .await;
+            match decoded {
+                None => decode_failed(id),
+                Some(Ok(result)) => Response::ok(id, ResponseResult::RecDecode(result)),
+                Some(Err(err)) => Response::err(id, err.code, err.msg),
             }
         }
 
@@ -1132,9 +1172,15 @@ pub async fn handle_request_with_origin(
                 let err = crate::recorder::RecOpError::not_found(rec);
                 return Response::err(id, err.code, err.msg);
             };
-            match crate::recorder::snapshot::snapshot(state.recorder(), &entry, t0_s, t1_s) {
-                Ok(result) => Response::ok(id, ResponseResult::RecSnapshot(result)),
-                Err(err) => Response::err(id, err.code, err.msg),
+            let recorder = state.recorder().clone();
+            let copied = run_limited(&SNAPSHOTS, move || {
+                crate::recorder::snapshot::snapshot(&recorder, &entry, t0_s, t1_s)
+            })
+            .await;
+            match copied {
+                None => decode_failed(id),
+                Some(Ok(result)) => Response::ok(id, ResponseResult::RecSnapshot(result)),
+                Some(Err(err)) => Response::err(id, err.code, err.msg),
             }
         }
 

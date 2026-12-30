@@ -3,6 +3,7 @@ import { RpcError } from "../../ws/errors";
 import {
   formatMatchTimestamp,
   formatWaitOutcome,
+  patternExamples,
   searchOutcomeFromError,
   searchOutcomeFromResult,
   searchResultSummary,
@@ -78,5 +79,12 @@ describe("wait outcomes", () => {
   it("error path uses the server's message", () => {
     const outcome = waitOutcomeFromError(new RpcError({ code: "rec_not_found", msg: "no recording 9" }));
     expect(formatWaitOutcome(outcome)).toBe("no recording 9");
+  });
+});
+
+describe("patternExamples", () => {
+  it("gives an analog channel a voltage and a digital one none", () => {
+    expect(patternExamples("CH1", true)[0]).toBe("CH1 falling 1.5V");
+    expect(patternExamples("D0", false)[0]).toBe("D0 rising");
   });
 });

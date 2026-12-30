@@ -29,7 +29,7 @@ import type { AnnotationLane, TimeRange, TriggerMarker } from "../../render/type
 import { readThemeColors } from "../../render/plotly-theme";
 import { type ChannelControl, type DeviceControlSchema, buildControlSchema, controlsFingerprint, isAnalogControl, isDigitalControl } from "./capabilities";
 import { chooseSelection } from "./device-selection";
-import { buildAcqConfig, defaultCaptureMs, samplesForCapture, triggerSampleIndex, type TriggerFormState } from "./acq-config";
+import { buildAcqConfig, defaultCaptureMs, defaultTriggerLevel, samplesForCapture, triggerSampleIndex, type TriggerFormState } from "./acq-config";
 import {
   type AcquisitionUiState,
   applyAcqStateEvent,
@@ -64,7 +64,8 @@ import {
   type CaptureInfo,
   type MeasurementStatus,
 } from "./measurements";
-import { pickRecordingToAttach, startedItsOwnRecording } from "./live-attach";
+import { NewestOnly } from "./newest-only";
+import { pickRecordingToAttach, recordingIsGone, startedItsOwnRecording } from "./live-attach";
 import {
   columnsForWidth,
   debounce,
@@ -78,11 +79,12 @@ import {
   type Debouncer,
   type LiveViewState,
 } from "./live-state";
-import { viewFrameToTraces, tracesTimeBounds } from "./view-traces";
-import { formatRecordingStatus, headSeconds, NO_RECORDING_STATUS } from "./recording-status";
+import { analogExtremes, viewFrameToTraces, tracesTimeBounds } from "./view-traces";
+import { deleteClickAction, formatBytes, formatRecordingStatus, headSeconds, goneRecordingStatus, NO_RECORDING_STATUS, storedRecordingLine } from "./recording-status";
 import {
   formatMatchTimestamp,
   formatWaitOutcome,
+  patternExamples,
   searchOutcomeFromError,
   searchOutcomeFromResult,
   searchResultSummary,
@@ -93,10 +95,12 @@ import {
 import {
   type DecodeRate,
   decodeRateOf,
+  looksLikeSwappedI2c,
   MID_FRAME_HINT,
   splitMidFrameWarning,
   summarizeDecode,
   summaryLine,
+  SWAPPED_I2C_HINT,
   unitsToHexDump,
   unitsToText,
 } from "./decode-summary";
@@ -113,6 +117,9 @@ import { annotationLaneFor, type DecodedFrameRow, decodedFrameRows, formatDecode
 import { SEGMENT_TRACK, segmentClass, setSegment } from "../../shell/controls";
 import { imageUnavailableReason, imageViewUrl, isSingleChannel, type ImageKind } from "./image-view";
 
+/** For a decode or a snapshot: a long range takes seconds, more on a Raspberry Pi, and others may be ahead in the queue. */
+const LONG_REQUEST_MS = 60_000;
+
 const TAG = "awic-module-graph";
 
 // A colorless base plus exactly one color/emphasis variant per element (see
@@ -128,6 +135,24 @@ const LABEL = "flex items-center gap-1.5 text-sm text-awic-fg-muted";
 const HINT = "text-xs text-awic-fg-muted";
 /** Long enough to see the rhythm of a bus or a UART line, not just one burst of it. */
 const DEFAULT_FOLLOW_WINDOW_S = 0.2;
+const TRIGGER_LEVEL_HINT =
+  " Until you set a level it is halfway up the signal last captured, or a usual logic level when there was none; empty the field to go back to that.";
+/** How long a clicked Delete waits for its second click. */
+const DELETE_CONFIRM_MS = 4000;
+
+/** One row of the recordings list, changed in place by `renderStoredRecordings`. */
+interface StoredRecordingRow {
+  readonly el: HTMLElement;
+  readonly line: HTMLElement;
+  readonly device: HTMLElement;
+  readonly shown: HTMLElement;
+  readonly button: HTMLButtonElement;
+}
+
+/** Sets a text only when it changed: the list is drawn every second. */
+function setText(el: HTMLElement, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+}
 const POPOVER_PANEL =
   "absolute left-0 top-full z-10 mt-1 flex min-w-[16rem] flex-col gap-2 rounded-lg border border-awic-border bg-awic-bg-raised p-3 shadow-lg";
 const POPOVER_ROW = "flex flex-wrap items-center gap-2 text-sm";
@@ -239,6 +264,12 @@ class GraphModule extends AwicModule {
   private snapshotChannelsEl!: HTMLElement;
   private searchSectionEl!: HTMLElement;
   private searchPatternEl!: HTMLInputElement;
+  private searchExamplesEl!: HTMLElement;
+  private storedSectionEl!: HTMLElement;
+  private storedMemoryEl!: HTMLElement;
+  private storedRecordingsEl!: HTMLElement;
+  private storedTitleEl!: HTMLElement;
+  private storedStatusEl!: HTMLElement;
   private searchButtonEl!: HTMLButtonElement;
   private searchErrorEl!: HTMLElement;
   private searchResultsEl!: HTMLElement;
@@ -279,9 +310,22 @@ class GraphModule extends AwicModule {
   /** What the device reported it will actually do — traces are placed/scaled from this, never from the request. */
   private effective: { cfg: AcqConfig; calibration: ChannelCalibration[] } | null = null;
   private triggerForm: TriggerFormState = { enabled: false, channel: 0, slope: "rising", level: 0 };
+  /** The user typed a trigger level; until then it follows the signal (`updateDefaultTriggerLevel`). */
+  private triggerLevelSet = false;
+  /** The recording whose Delete was clicked once, and the timer that forgets it. */
+  private deleteArmed: { readonly rec: number; readonly atMs: number; readonly timer: ReturnType<typeof setTimeout> } | null = null;
+  /** The rows of `renderStoredRecordings`, by recording number. */
+  private readonly storedRows = new Map<number, StoredRecordingRow>();
+  /** When the recording in `liveRecId` started, which its number alone does not say (`recordingIsGone`). */
+  private liveRecStartedMs: number | null = null;
+  /** Counts pattern searches and waits, so a late answer never replaces a newer one. */
+  private searchRequest = 0;
+  private waitRequest = 0;
 
   // --- Live mode (SPEC §5.5) ----------------------------------------------
   private liveRecId: number | null = null;
+  /** The recording that was on screen when it went from the server; the status line says so until the next Start. */
+  private goneRecId: number | null = null;
   private liveViewId: number | null = null;
   /**
    * View frames applied since Live mode last started, mirrored to
@@ -381,6 +425,8 @@ class GraphModule extends AwicModule {
   private decodeRan = false;
   /** Counts decodes and resets, so that an answer that comes too late can be told and dropped. */
   private decodeRequest = 0;
+  /** Decodes on their way to the server: one, and the newest waits for it. */
+  private readonly decodeTurn = new NewestOnly();
   /** The decode's boxes as drawn, for a renderer built anew (a return to the tab, another renderer picked). */
   private decodeLanes: readonly AnnotationLane[] = [];
   /** Live mode: the recording range the list on screen covers completely; `null` when it was cut short. */
@@ -556,18 +602,24 @@ class GraphModule extends AwicModule {
             </section>
             <section id="search-section" hidden>
               <h3 class="${SIDE_SECTION_TITLE}">Pattern search</h3>
-              <p class="${HINT} mb-2">For example <code>D0 rising</code> or <code>D0 f=1k 100010x101</code>.</p>
+              <p id="search-examples" class="${HINT} mb-2"></p>
               <div class="mb-2 flex flex-wrap items-center gap-2">
                 <input id="search-pattern" type="text" placeholder="pattern" class="min-w-0 flex-1 ${SELECT}" />
                 <button id="search-btn" type="button" class="${BUTTON_BASE} ${BUTTON_NEUTRAL}">Search</button>
               </div>
-              <p id="search-error" class="mb-2 text-xs text-awic-danger empty:hidden"></p>
+              <p id="search-error" role="alert" class="mb-2 text-xs text-awic-danger empty:hidden"></p>
               <div id="search-results" class="mb-3 flex flex-col gap-1"></div>
               <div class="mb-1 flex flex-wrap items-center gap-2">
                 <label class="${LABEL}">Timeout (s) <input id="wait-timeout" type="number" min="1" step="1" value="10" class="${NUMBER_INPUT}" /></label>
                 <button id="wait-btn" type="button" class="${BUTTON_BASE} ${BUTTON_NEUTRAL}">Wait for pattern</button>
               </div>
-              <p id="wait-status" class="${HINT}"></p>
+              <p id="wait-status" role="status" class="${HINT}"></p>
+            </section>
+            <section id="stored-section" hidden class="mt-4">
+              <h3 id="stored-title" tabindex="-1" class="${SIDE_SECTION_TITLE}">Recordings on the server</h3>
+              <p id="stored-memory" class="${HINT} mb-2"></p>
+              <div id="stored-recordings" class="flex flex-col gap-2"></div>
+              <p id="stored-status" role="status" class="${HINT} mt-2 empty:hidden"></p>
             </section>
             <section id="decode-section" class="mt-4">
               <h3 class="${SIDE_SECTION_TITLE}">Decode</h3>
@@ -582,7 +634,7 @@ class GraphModule extends AwicModule {
               <div id="decode-roles" class="mb-2 flex flex-col gap-1"></div>
               <div id="decode-options" class="mb-2 flex flex-col gap-1"></div>
               <button id="decode-apply" type="button" class="${BUTTON_BASE} ${BUTTON_NEUTRAL}">Decode</button>
-              <p id="decode-error" class="mt-2 text-xs text-awic-danger empty:hidden"></p>
+              <p id="decode-error" role="alert" class="mt-2 text-xs text-awic-danger empty:hidden"></p>
               <p id="decode-note" class="mt-2 text-xs empty:hidden"></p>
               <p id="decode-start-hint" class="${HINT} mt-2 empty:hidden"></p>
               <div id="decode-summary" hidden class="mt-2 flex flex-col gap-1">
@@ -659,6 +711,12 @@ class GraphModule extends AwicModule {
     this.snapshotChannelsEl = this.requireEl("#snapshot-channels");
     this.searchSectionEl = this.requireEl("#search-section");
     this.searchPatternEl = this.requireEl("#search-pattern");
+    this.searchExamplesEl = this.requireEl("#search-examples");
+    this.storedSectionEl = this.requireEl("#stored-section");
+    this.storedMemoryEl = this.requireEl("#stored-memory");
+    this.storedRecordingsEl = this.requireEl("#stored-recordings");
+    this.storedTitleEl = this.requireEl("#stored-title");
+    this.storedStatusEl = this.requireEl("#stored-status");
     this.searchButtonEl = this.requireEl("#search-btn");
     this.searchErrorEl = this.requireEl("#search-error");
     this.searchResultsEl = this.requireEl("#search-results");
@@ -816,7 +874,7 @@ class GraphModule extends AwicModule {
       if (this.mode === "live" && this.liveViewId !== null) this.viewportDebouncer.call(undefined);
     });
     this.plotResizeObserver.observe(this.plotEl);
-    if (this.liveRecId !== null) this.startLiveListPolling();
+    this.updateLiveListPolling();
     this.mountRenderer();
     this.restorePlot();
     // `decode.list` is static (no server state to go stale), but the very
@@ -943,6 +1001,7 @@ class GraphModule extends AwicModule {
     this.renderRateOptions();
     this.captureMsEl.value = String(this.defaultCaptureMs());
     this.renderTriggerChannelOptions();
+    this.renderSearchExamples();
     this.mountRenderer();
     this.resetDecodeResults();
     this.renderDecodeRoles();
@@ -1068,6 +1127,25 @@ class GraphModule extends AwicModule {
       option.textContent = control.label;
       this.triggerChannelEl.appendChild(option);
     }
+    // Another device may not have the channel, and its levels are its own.
+    const channel = this.schema.channels.some((c) => c.channel === this.triggerForm.channel)
+      ? this.triggerForm.channel
+      : (this.schema.channels[0]?.channel ?? 0);
+    this.triggerForm = { ...this.triggerForm, channel };
+    this.triggerChannelEl.value = String(channel);
+    this.triggerLevelSet = false;
+    this.updateDefaultTriggerLevel();
+  }
+
+  /** Keeps the trigger level on the signal last captured until the user sets one (`defaultTriggerLevel`). */
+  private updateDefaultTriggerLevel(): void {
+    if (this.triggerLevelSet) return;
+    const state = this.channelState.find((c) => c.control.channel === this.triggerForm.channel);
+    const analog = state !== undefined && isAnalogControl(state.control);
+    const seen = this.captureIsOfSelectedDevice() ? analogExtremes(this.streamTraces.current(), this.triggerForm.channel) : null;
+    const level = analog ? defaultTriggerLevel(state.rangeV, seen) : 0;
+    this.triggerForm = { ...this.triggerForm, level };
+    this.triggerLevelEl.value = String(level);
   }
 
   private currentRateHz(): number {
@@ -1107,6 +1185,10 @@ class GraphModule extends AwicModule {
     // "not recording" means nothing in Single mode.
     if (mode === "single") this.recStatusEl.textContent = "";
     this.searchSectionEl.hidden = mode !== "live";
+    this.renderSearchExamples();
+    this.renderStoredRecordings();
+    this.updateLiveListPolling();
+    if (mode === "live") void this.refreshLiveList();
     this.renderChannelControls(); // Measure buttons only show in Single mode
     this.refreshImageControls();
     // The status line reads differently per mode, and kept the old mode's text
@@ -1172,6 +1254,7 @@ class GraphModule extends AwicModule {
       return popover;
     };
     this.triggerPopover = wire(this.triggerPopoverBtn, this.triggerPopoverPanel);
+    this.triggerPopoverBtn.addEventListener("click", () => this.updateDefaultTriggerLevel());
     this.analyzePopover = wire(this.analyzeButtonEl, this.analyzePanelEl);
     this.popovers = [
       this.analyzePopover,
@@ -1214,7 +1297,7 @@ class GraphModule extends AwicModule {
     this.captureSamplesEl.textContent = `${this.currentSamples().toLocaleString("en-US")} samples per channel`;
     if (this.mode === "single") {
       const samples = this.currentSamples();
-      this.triggerHintEl.textContent = `Trigger lands at the capture midpoint (sample ${triggerSampleIndex(samples)} of ${samples}).`;
+      this.triggerHintEl.textContent = `Trigger lands at the capture midpoint (sample ${triggerSampleIndex(samples)} of ${samples}).${this.schema.channels.some(isAnalogControl) ? TRIGGER_LEVEL_HINT : ""}`;
     } else {
       this.triggerHintEl.textContent = "";
     }
@@ -1382,6 +1465,7 @@ class GraphModule extends AwicModule {
     if (!device) return;
     const enabled = this.channelState.filter((c) => c.enabled);
     const analog = enabled.every((c) => isAnalogControl(c.control)) && enabled.length > 0;
+    this.updateDefaultTriggerLevel();
     const cfg = buildAcqConfig({
       rateHz: this.currentRateHz(),
       samples: this.currentSamples(),
@@ -1404,6 +1488,8 @@ class GraphModule extends AwicModule {
       // capture's frames would be joined onto the old one's.
       this.cancelStreamDraw();
       this.streamTracesFor = null;
+      // Another device's signal says nothing about this one's trigger level.
+      if (this.captureDevice !== device) this.streamTraces = new TraceAccumulator();
       this.acqState = applyStarting(this.acqState);
       const started = await this.ctx.ws.send("acq.start", { device });
       this.captureInfos.set(started.capture, {
@@ -1638,9 +1724,11 @@ class GraphModule extends AwicModule {
 
   private currentActivity(): DeviceActivity {
     const recording = this.liveRecordingOnDevice();
+    // A capture that ended says nothing about another device picked since.
+    const ended = finishedCapture(this.acqState) !== null && !this.captureIsOfSelectedDevice();
     return deviceActivity({
       mode: this.mode,
-      acq: this.acqState,
+      acq: ended ? initialAcquisitionState() : this.acqState,
       phase: this.phase,
       recording,
       watching: recording !== null && recording.rec === this.liveRecId,
@@ -1782,6 +1870,8 @@ class GraphModule extends AwicModule {
       }
 
       this.liveRecId = recId;
+      this.goneRecId = null;
+      this.liveRecStartedMs = this.liveRecordings.find((r) => r.rec === recId)?.started_ms ?? null;
       this.liveFrameHeadSeconds = 0;
       // `pickRecordingToAttach` is an `Array.find`, so "nothing to attach to" is
       // `undefined`, not `null`: `existing === null` was false either way and
@@ -1797,6 +1887,7 @@ class GraphModule extends AwicModule {
       this.fixedFramesDue = 0;
       this.liveSnapshotCapture = null;
       this.renderSnapshotSection();
+      this.renderSearchExamples();
       this.resetDecodeResults();
       this.renderDecodeRoles();
       this.mountRenderer();
@@ -1830,8 +1921,9 @@ class GraphModule extends AwicModule {
     const rec = this.liveRecId;
     if (rec === null) return;
     const fresh = await this.ctx.ws.send("rec.list", {});
+    if (recordingIsGone(fresh.recordings, rec, this.liveRecStartedMs)) this.applyRecList(fresh);
+    if (this.liveRecId === null) return;
     if (fresh.recordings.some((r) => r.rec === rec && r.state === "recording")) return;
-    this.stopLiveListPolling();
     if (this.liveViewId !== null) {
       const view = this.liveViewId;
       this.liveViewId = null;
@@ -1848,8 +1940,14 @@ class GraphModule extends AwicModule {
         // Already gone, or held by something else: leave it listed.
       }
     }
+    this.forgetLiveRecording();
+  }
+
+  private forgetLiveRecording(): void {
     this.liveRecStartedHere = false;
     this.liveRecId = null;
+    this.liveRecStartedMs = null;
+    this.updateLiveListPolling();
   }
 
   /**
@@ -1904,6 +2002,12 @@ class GraphModule extends AwicModule {
     this.liveListTimer = setInterval(() => void this.refreshLiveList(), 1000);
   }
 
+  /** Polls while Live shows the list, which other clients change too, or while this tab has a recording open. */
+  private updateLiveListPolling(): void {
+    if (this.mode === "live" || this.liveRecId !== null) this.startLiveListPolling();
+    else this.stopLiveListPolling();
+  }
+
   private stopLiveListPolling(): void {
     if (this.liveListTimer !== null) {
       clearInterval(this.liveListTimer);
@@ -1913,7 +2017,10 @@ class GraphModule extends AwicModule {
 
   private async refreshLiveList(): Promise<void> {
     try {
+      const open = this.liveRecId;
       const list = await this.ctx.ws.send("rec.list", {});
+      // Asked for before a Start: this list may not have the new recording yet.
+      if (open !== this.liveRecId) return;
       this.applyRecList(list);
       // Single mode too: `renderLiveStatus` stops at Live mode, and the
       // device's activity line and Stop button read the same list (B-66).
@@ -1928,6 +2035,132 @@ class GraphModule extends AwicModule {
   private applyRecList(list: RecListResult): void {
     this.liveList = list;
     this.liveRecordings = list.recordings;
+    if (this.liveRecId !== null && recordingIsGone(list.recordings, this.liveRecId, this.liveRecStartedMs)) {
+      this.goneRecId = this.liveRecId;
+      this.liveViewId = null; // it went with its recording
+      this.viewportDebouncer.cancel();
+      this.liveViewPending = false;
+      this.decodeActive = false; // the last result stays with the trace
+      this.forgetLiveRecording();
+      this.renderCoverage();
+      this.renderRunStopButtons();
+      this.renderLiveStatus();
+    }
+    this.renderStoredRecordings();
+  }
+
+  /**
+   * Every recording the server keeps, of any device and from any client. A
+   * page that was reloaded no longer knows which it started, so a stopped one
+   * used to hold its share of the memory with no way to delete it here.
+   */
+  private renderStoredRecordings(): void {
+    const list = this.liveList;
+    this.storedSectionEl.hidden = this.mode !== "live" || list === null;
+    if (list === null || this.storedSectionEl.hidden) return;
+    setText(
+      this.storedMemoryEl,
+      list.recordings.length === 0 ? "None." : `${formatBytes(list.used_bytes)} of ${list.budget_mb} MB used.`,
+    );
+    // The list is polled every second. Rows are kept and changed in place, so
+    // neither the keyboard focus nor a click ever meets a button just replaced.
+    const present = new Set(list.recordings.map((r) => r.rec));
+    for (const [rec, row] of this.storedRows) {
+      if (present.has(rec)) continue;
+      const hadFocus = row.el.contains(document.activeElement);
+      row.el.remove();
+      this.storedRows.delete(rec);
+      if (hadFocus) this.storedTitleEl.focus();
+    }
+    for (const recording of list.recordings) {
+      let row = this.storedRows.get(recording.rec);
+      if (!row) {
+        row = this.buildStoredRecordingRow(recording.rec);
+        this.storedRows.set(recording.rec, row);
+        this.storedRecordingsEl.appendChild(row.el);
+      }
+      const armed = this.deleteArmed?.rec === recording.rec;
+      const onScreen = recording.rec === this.liveRecId;
+      const device = this.devices.find((d) => d.id === recording.device)?.label ?? recording.device;
+      setText(row.line, storedRecordingLine(recording));
+      setText(row.device, `${device}: ${recording.channels.map((c) => c.name).join(", ")}`);
+      row.shown.hidden = !onScreen;
+      row.button.hidden = onScreen || recording.state === "recording";
+      setText(row.button, armed ? "Delete for everyone?" : "Delete");
+      row.button.classList.toggle("text-awic-danger", armed);
+      row.button.setAttribute("aria-label", `${row.button.textContent} Recording ${recording.rec} of ${device}`);
+    }
+  }
+
+  private buildStoredRecordingRow(rec: number): StoredRecordingRow {
+    const el = document.createElement("div");
+    el.className = "flex items-center gap-2 text-xs";
+    const text = document.createElement("div");
+    text.className = "min-w-0 flex-1";
+    const line = document.createElement("div");
+    const device = document.createElement("div");
+    device.className = `${HINT} break-words`;
+    text.append(line, device);
+    const shown = document.createElement("em");
+    shown.className = `${HINT} shrink-0`;
+    shown.textContent = "on screen";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `${BUTTON_BASE} ${BUTTON_NEUTRAL} shrink-0 text-xs`;
+    // Enter held down repeats its click, which would confirm by itself.
+    button.addEventListener("keydown", (e) => {
+      if (e.repeat) e.preventDefault();
+    });
+    button.addEventListener("click", () => void this.onDeleteRecordingClick(rec));
+    el.append(text, shown, button);
+    return { el, line, device, shown, button };
+  }
+
+  /** Deleting cannot be undone and is for every client, so it takes a second, separate click within a few seconds. */
+  private async onDeleteRecordingClick(rec: number): Promise<void> {
+    const action = deleteClickAction(this.deleteArmed, rec, performance.now());
+    if (action === "ignore") return;
+    this.disarmDelete();
+    if (action === "arm") {
+      this.deleteArmed = {
+        rec,
+        atMs: performance.now(),
+        timer: setTimeout(() => {
+          this.disarmDelete();
+          this.storedStatusEl.textContent = "";
+          this.renderStoredRecordings();
+        }, DELETE_CONFIRM_MS),
+      };
+      this.storedStatusEl.textContent = `Click again to delete recording ${rec}. Other tabs or agents may be using it.`;
+      this.renderStoredRecordings();
+      return;
+    }
+    try {
+      await this.ctx.ws.send("rec.delete", { rec }, { quiet: true });
+      this.storedStatusEl.textContent = `Recording ${rec} deleted.`;
+    } catch (err) {
+      this.storedStatusEl.textContent = `Recording ${rec} was not deleted: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    await this.refreshLiveList();
+  }
+
+  private disarmDelete(): void {
+    if (this.deleteArmed) clearTimeout(this.deleteArmed.timer);
+    this.deleteArmed = null;
+  }
+
+  /** The examples above the pattern box name a channel that can be searched, in the form its kind takes. */
+  private renderSearchExamples(): void {
+    const recorded = this.liveRecId !== null ? this.liveChannels[0] : undefined;
+    const control = recorded ? controlFromRecChannel(recorded) : this.schema.channels[0];
+    this.searchExamplesEl.replaceChildren();
+    if (!control) return;
+    const [first, second] = patternExamples(control.label, isAnalogControl(control)).map((text) => {
+      const code = document.createElement("code");
+      code.textContent = text;
+      return code;
+    });
+    this.searchExamplesEl.append("For example ", first!, " or ", second!, ".");
   }
 
   /** Toolbar status text (SPEC §5.5: "the toolbar shows the retained span and the memory in use") plus the Follow button's visibility. */
@@ -1935,7 +2168,11 @@ class GraphModule extends AwicModule {
     if (this.mode !== "live") return;
     const summary = this.liveRecId !== null ? this.liveRecordings.find((r) => r.rec === this.liveRecId) : undefined;
     this.recStatusEl.textContent =
-      summary && this.liveList ? formatRecordingStatus(summary, this.liveList) : NO_RECORDING_STATUS;
+      summary && this.liveList
+        ? formatRecordingStatus(summary, this.liveList)
+        : this.goneRecId !== null
+          ? goneRecordingStatus(this.goneRecId)
+          : NO_RECORDING_STATUS;
     this.recStatusEl.title = this.recStatusEl.textContent;
     this.renderAcqStatus();
     this.renderLiveButtons();
@@ -1992,6 +2229,7 @@ class GraphModule extends AwicModule {
     this.renderCoverage();
     this.recStatusEl.textContent = "could not change the view — retrying";
     this.recStatusEl.title = this.recStatusEl.textContent;
+    void this.refreshLiveList(); // perhaps its recording is gone
   }
 
   /** Sends `rec.view.update` for the current (following or fixed) state — the debounced target for pan/zoom/resize, and also called immediately for a deliberate action (Follow, a search-result click). */
@@ -2129,7 +2367,7 @@ class GraphModule extends AwicModule {
     const range = this.computeVisibleRange();
     if (rec === null || !range) return;
     try {
-      const result = await this.ctx.ws.send("rec.snapshot", { rec, t0_s: range.t0, t1_s: range.t1 });
+      const result = await this.ctx.ws.send("rec.snapshot", { rec, t0_s: range.t0, t1_s: range.t1 }, { timeoutMs: LONG_REQUEST_MS });
       this.liveSnapshotCapture = result.capture;
       this.captureInfos.set(result.capture, {
         capture: result.capture,
@@ -2183,10 +2421,13 @@ class GraphModule extends AwicModule {
     const pattern = this.searchPatternEl.value.trim();
     this.searchErrorEl.textContent = "";
     if (rec === null || !pattern) return;
+    const request = ++this.searchRequest;
     try {
-      const result = await this.ctx.ws.send("rec.search", { rec, pattern });
+      const result = await this.ctx.ws.send("rec.search", { rec, pattern }, { quiet: true });
+      if (request !== this.searchRequest) return;
       this.renderSearchOutcome(searchOutcomeFromResult(result));
     } catch (err) {
+      if (request !== this.searchRequest) return;
       const outcome = searchOutcomeFromError(err);
       // Shown inline, exactly as the server worded it (SPEC §2.9.1: "an
       // agent should be able to fix its own pattern from the message
@@ -2244,13 +2485,19 @@ class GraphModule extends AwicModule {
     if (rec === null || !pattern) return;
     const timeoutSeconds = Number(this.waitTimeoutEl.value) || 10;
     const timeoutMs = Math.min(600_000, Math.max(1, Math.round(timeoutSeconds * 1000)));
+    const request = ++this.waitRequest;
     this.waitStatusEl.textContent = formatWaitOutcome({ status: "waiting" });
     try {
       // A margin over the server's own timeout so the client never gives up
       // first and misreports a legitimate resolution as a client timeout.
-      const result = await this.ctx.ws.send("rec.wait", { rec, pattern, timeout_ms: timeoutMs }, timeoutMs + 2000);
+      const result = await this.ctx.ws.send("rec.wait", { rec, pattern, timeout_ms: timeoutMs }, {
+        timeoutMs: timeoutMs + 2000,
+        quiet: true,
+      });
+      if (request !== this.waitRequest) return;
       this.waitStatusEl.textContent = formatWaitOutcome(waitOutcomeFromResult(result));
     } catch (err) {
+      if (request !== this.waitRequest) return;
       this.waitStatusEl.textContent = formatWaitOutcome(waitOutcomeFromError(err));
     }
   }
@@ -2677,17 +2924,18 @@ class GraphModule extends AwicModule {
     }
   }
 
-  private async onDecodeApplyClick(): Promise<void> {
-    const request = ++this.decodeRequest;
+  /**
+   * `automatic`: Live decoding again after a pan or zoom. Nobody asked for
+   * that one, so if it cannot be done the last result stays.
+   */
+  private async onDecodeApplyClick(automatic = false): Promise<void> {
     const decoder = this.currentDecoderInfo();
-    this.decodeErrorEl.textContent = "";
-    this.decodeNoteEl.textContent = "";
-    this.decodeStartHintEl.textContent = "";
-    if (!decoder) return;
+    // One that waits decodes what is on screen when its turn comes.
+    if (automatic && (!decoder || this.decodeTurn.hasWaiting)) return;
     // Only what the form shows: after a device change it may still hold a
     // channel, or an analog setting, that this device does not have.
     const analogChannels = this.decodeAnalogChannels();
-    const built = buildDecodeConfig(
+    const built = decoder && buildDecodeConfig(
       decoder,
       offeredBindings(this.decodeRoleBindings, this.decodeAvailableChannels()),
       this.decodeOptionInputs,
@@ -2699,13 +2947,24 @@ class GraphModule extends AwicModule {
           }
         : {},
     );
+    if (automatic && built?.status !== "valid") return;
+    const request = ++this.decodeRequest;
+    this.decodeErrorEl.textContent = "";
+    if (!automatic) {
+      this.decodeNoteEl.textContent = "";
+      this.decodeStartHintEl.textContent = "";
+    }
+    if (!built) return;
     if (built.status === "invalid") {
+      this.clearDecodedFrames();
       this.decodeErrorEl.textContent = built.errors.map((e) => e.message).join("; ");
       return;
     }
     const { channels, options } = built.config;
 
+    if (!(await this.decodeTurn.enter())) return;
     try {
+      if (request !== this.decodeRequest) return;
       let annotations: readonly DecodedAnnotation[];
       let rateHz: number;
       // Live's view frames and `rec.decode` both count from the recording's
@@ -2723,7 +2982,7 @@ class GraphModule extends AwicModule {
           decoder: decoder.id,
           channels: [...channels],
           options: [...options],
-        });
+        }, { quiet: true, timeoutMs: LONG_REQUEST_MS });
         if (request !== this.decodeRequest) return;
         annotations = response.annotations ?? [];
         rateHz = this.effective?.cfg.rate_hz ?? this.currentRateHz();
@@ -2744,7 +3003,7 @@ class GraphModule extends AwicModule {
           options: [...options],
           t0_s: range?.t0,
           t1_s: range?.t1,
-        });
+        }, { quiet: !this.sidePanelEl.hidden, timeoutMs: LONG_REQUEST_MS }); // hidden, the panel cannot say it
         if (request !== this.decodeRequest) return;
         annotations = response.annotations ?? [];
         rateHz = this.liveRateHz;
@@ -2752,9 +3011,16 @@ class GraphModule extends AwicModule {
         detectedRate = response.detected_baud ?? null;
         this.decodeActive = true;
         this.decodedRange = response.truncated ? null : range;
+        // Moved while the first decode ran, which only now makes later ones automatic.
+        const now = this.liveViewState.following ? null : this.computeVisibleRange();
+        if (range && now && !rangeCovers(range, now)) this.decodeDebouncer.call(undefined);
       }
       const { startsMidFrame, rest } = splitMidFrameWarning(annotations);
-      this.decodeStartHintEl.textContent = startsMidFrame ? MID_FRAME_HINT : "";
+      this.decodeStartHintEl.textContent = startsMidFrame
+        ? MID_FRAME_HINT
+        : decoder.id === "i2c" && looksLikeSwappedI2c(rest)
+          ? SWAPPED_I2C_HINT
+          : "";
       this.decodeAnnotations = rest;
       this.decodeRan = true;
       this.decodeOriginSeconds = origin;
@@ -2763,7 +3029,11 @@ class GraphModule extends AwicModule {
       this.renderDecodeFrames(rateHz);
     } catch (err) {
       if (request !== this.decodeRequest) return;
-      this.decodeErrorEl.textContent = err instanceof Error ? err.message : String(err);
+      const message = err instanceof Error ? err.message : String(err);
+      if (!automatic) this.clearDecodedFrames();
+      this.decodeErrorEl.textContent = automatic ? `The new view could not be decoded: ${message}` : message;
+    } finally {
+      this.decodeTurn.leave();
     }
   }
 
@@ -2845,7 +3115,7 @@ class GraphModule extends AwicModule {
     if (this.mode !== "live" || !this.decodeActive) return;
     const visible = this.computeVisibleRange();
     if (visible && this.decodedRange && rangeCovers(this.decodedRange, visible)) return;
-    void this.onDecodeApplyClick();
+    void this.onDecodeApplyClick(true);
   }
 
   /**
@@ -2904,14 +3174,19 @@ class GraphModule extends AwicModule {
 
   private resetDecodeResults(): void {
     this.decodeRequest += 1; // an answer still on its way is about what was on screen before
-    this.decodeRate = null;
-    this.decodeAnnotations = [];
     this.decodeActive = false;
-    this.decodeRan = false;
-    this.decodedRange = null;
     this.decodeErrorEl.textContent = "";
     this.decodeNoteEl.textContent = "";
     this.decodeStartHintEl.textContent = "";
+    this.clearDecodedFrames();
+  }
+
+  /** Takes the last decode's frames off the list and the plot: under an error they read as its result. */
+  private clearDecodedFrames(): void {
+    this.decodeRate = null;
+    this.decodeAnnotations = [];
+    this.decodeRan = false;
+    this.decodedRange = null;
     this.decodeLanes = [];
     this.renderer?.setAnnotations([]);
     this.renderDecodeFrames(1);
@@ -2950,12 +3225,16 @@ class GraphModule extends AwicModule {
     });
     this.triggerChannelEl.addEventListener("change", () => {
       this.triggerForm = { ...this.triggerForm, channel: Number(this.triggerChannelEl.value) || 0 };
+      this.updateDefaultTriggerLevel();
     });
     this.triggerSlopeEl.addEventListener("change", () => {
       this.triggerForm = { ...this.triggerForm, slope: this.triggerSlopeEl.value as Slope };
     });
     this.triggerLevelEl.addEventListener("change", () => {
+      // Emptied: back to the level that follows the signal.
+      this.triggerLevelSet = this.triggerLevelEl.value.trim() !== "";
       this.triggerForm = { ...this.triggerForm, level: Number(this.triggerLevelEl.value) || 0 };
+      this.updateDefaultTriggerLevel();
     });
     this.startButtonEl.addEventListener("click", () => void this.onStartClick());
     this.stopButtonEl.addEventListener("click", () => void this.onStopClick());

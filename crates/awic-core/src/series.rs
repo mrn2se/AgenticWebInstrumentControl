@@ -50,6 +50,87 @@ impl Series {
     }
 }
 
+/// One analog channel read in volts straight from the capture's raw samples:
+/// two seconds at 16 MS/s are 32 MB of codes, but 256 MB as a `Vec<f64>`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AnalogVolts<'a> {
+    raw: &'a [u8],
+    wide: bool,
+    channel_count: usize,
+    position: usize,
+    scale: f64,
+    offset: f64,
+}
+
+impl<'a> AnalogVolts<'a> {
+    fn new(
+        raw: &'a [u8],
+        sample_bits: u8,
+        channel_count: u8,
+        position: u8,
+        scale: &[f32],
+        offset: &[f32],
+    ) -> Self {
+        let position = usize::from(position);
+        Self {
+            raw,
+            wide: sample_bits > 8,
+            channel_count: usize::from(channel_count),
+            position,
+            scale: f64::from(*scale.get(position).unwrap_or(&1.0)),
+            offset: f64::from(*offset.get(position).unwrap_or(&0.0)),
+        }
+    }
+
+    /// Hardware channel `channel` of an analog capture; `None` when the
+    /// capture is digital or did not acquire it.
+    pub(crate) fn of_hardware_channel(capture: &'a Capture, channel: u8) -> Option<Self> {
+        let CaptureData::Analog {
+            raw,
+            sample_bits,
+            channel_scale,
+            channel_offset,
+        } = &capture.data
+        else {
+            return None;
+        };
+        let position = hardware_channels(capture)
+            .iter()
+            .position(|&c| c == channel)
+            .filter(|&p| p < usize::from(capture.meta.channel_count))?;
+        Some(Self::new(
+            raw,
+            *sample_bits,
+            capture.meta.channel_count,
+            position as u8,
+            channel_scale,
+            channel_offset,
+        ))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        let codes = if self.wide {
+            self.raw.len() / 2
+        } else {
+            self.raw.len()
+        };
+        codes
+            .saturating_sub(self.position)
+            .div_ceil(self.channel_count)
+    }
+
+    #[inline]
+    pub(crate) fn at(&self, index: usize) -> f64 {
+        let i = index * self.channel_count + self.position;
+        let code = if self.wide {
+            f64::from(i16::from_le_bytes([self.raw[2 * i], self.raw[2 * i + 1]]))
+        } else {
+            f64::from(self.raw[i])
+        };
+        code * self.scale + self.offset
+    }
+}
+
 /// `channel` is a position in the interleave, `0..meta.channel_count` — for
 /// analog the same addressing `measure_capture` documents, and for digital
 /// the bit number inside the packed byte (§3.2).
@@ -69,26 +150,17 @@ pub fn channel_series(capture: &Capture, channel: u8) -> Result<Series, CoreErro
                     format!("{count} analog channel(s), addressed 0..{count}"),
                 ));
             }
-            let n = count as usize;
-            let scale = f64::from(*channel_scale.get(channel as usize).unwrap_or(&1.0));
-            let offset = f64::from(*channel_offset.get(channel as usize).unwrap_or(&0.0));
-            let volts = if *sample_bits <= 8 {
-                raw.iter()
-                    .skip(channel as usize)
-                    .step_by(n)
-                    .map(|&s| f64::from(s) * scale + offset)
-                    .collect()
-            } else {
-                let (chunks, _remainder) = raw.as_chunks::<2>();
-                chunks
-                    .iter()
-                    .map(|c| i16::from_le_bytes(*c))
-                    .skip(channel as usize)
-                    .step_by(n)
-                    .map(|s| f64::from(s) * scale + offset)
-                    .collect()
-            };
-            Ok(Series::Volts(volts))
+            let volts = AnalogVolts::new(
+                raw,
+                *sample_bits,
+                count,
+                channel,
+                channel_scale,
+                channel_offset,
+            );
+            Ok(Series::Volts(
+                (0..volts.len()).map(|i| volts.at(i)).collect(),
+            ))
         }
         CaptureData::Digital { packed, .. } => {
             if channel > 7 {

@@ -217,3 +217,24 @@ export function unitsToHexDump(units: readonly DecodedUnit[], perLine = 8): stri
   }
   return rows.join("\n");
 }
+
+export const SWAPPED_I2C_HINT =
+  "Hardly any START is followed by an address: SCL and SDA may be swapped. Try them the other way round.";
+
+/** Fewer STARTs than this are too few to say anything about the wiring. */
+const MIN_STARTS_FOR_SWAP = 3;
+
+/**
+ * Whether an I2C decode looks like SCL and SDA were bound the wrong way round:
+ * the clock then moves while "SCL" is high, which reads as one START after
+ * another with hardly ever an address behind it.
+ */
+export function looksLikeSwappedI2c(annotations: readonly DecodedAnnotation[]): boolean {
+  let starts = 0;
+  let addresses = 0;
+  for (const { kind } of annotations) {
+    if (kind.kind === "start" || kind.kind === "repeated_start") starts += 1;
+    else if (kind.kind === "address") addresses += 1;
+  }
+  return starts >= MIN_STARTS_FOR_SWAP && addresses * 4 <= starts;
+}

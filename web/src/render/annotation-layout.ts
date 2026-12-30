@@ -1,6 +1,6 @@
 /**
  * Pure geometry for the annotation lanes a `WaveformRenderer` draws under a
- * digital trace (SPECIFICATION.md §6: "so the UI can stack them under the
+ * trace (SPECIFICATION.md §6: "so the UI can stack them under the
  * waveform"; T21: "frames as boxes with text labels ... fields and bits as
  * finer boxes when zoomed in. Levels stack. Hide labels that don't fit.").
  *
@@ -96,4 +96,31 @@ export function levelRowBand(
   const clampedLevel = Math.min(Math.max(level, 0), rows - 1);
   const top = laneTopPx + clampedLevel * rowHeight;
   return { top, bottom: top + rowHeight };
+}
+
+/**
+ * Joins runs of boxes too narrow to read, less than `minWidthPx` each, into
+ * one box per run and level. On a long view of a busy bus their outlines
+ * alone would cover everything behind them.
+ */
+export function mergeNarrowBoxes(boxes: readonly LaidOutAnnotationBox[], minWidthPx: number): LaidOutAnnotationBox[] {
+  const out: LaidOutAnnotationBox[] = [];
+  /** Where each level's still growing run is in `out`. */
+  const open = new Map<number, number>();
+  for (const box of boxes) {
+    if (box.x1 - box.x0 >= minWidthPx) {
+      open.delete(box.level);
+      out.push(box);
+      continue;
+    }
+    const at = open.get(box.level);
+    const run = at === undefined ? undefined : out[at];
+    if (at !== undefined && run && box.x0 - run.x1 < minWidthPx) {
+      out[at] = { ...run, x0: Math.min(run.x0, box.x0), x1: Math.max(run.x1, box.x1) };
+    } else {
+      open.set(box.level, out.length);
+      out.push({ ...box, label: "", showLabel: false });
+    }
+  }
+  return out;
 }

@@ -205,3 +205,15 @@ export function viewFrameToTraces(frame: DecodedViewFrame, ctx: ViewTraceContext
     }
   }
 }
+
+/** The lowest and highest voltage among an analog channel's traces; `null` when there are none. */
+export function analogExtremes(traces: readonly Trace[], channel: number): { readonly min: number; readonly max: number } | null {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const trace of traces) {
+    if (trace.channel !== channel || trace.kind === "digital") continue;
+    for (const v of trace.kind === "analog" ? trace.v : trace.vMin) if (v < min) min = v;
+    for (const v of trace.kind === "analog" ? trace.v : trace.vMax) if (v > max) max = v;
+  }
+  return max >= min ? { min, max } : null;
+}

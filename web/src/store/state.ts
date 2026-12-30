@@ -15,6 +15,8 @@ export interface ErrorEntry extends ErrorInfo {
   /** Local identity for dismissal; the wire protocol has no id for these. */
   readonly seq: number;
   readonly at: number;
+  /** How often this same error has come since it was last dismissed; shown as `×3`. */
+  readonly count: number;
 }
 
 export interface StreamStats {
@@ -39,9 +41,11 @@ const MAX_ERRORS = 50;
 
 let errorSeq = 0;
 
+/** Adds an error; one that is already listed moves to the end and counts up, so a repeated failure stays one banner. */
 export function pushError(state: AppState, info: ErrorInfo): AppState {
-  const entry: ErrorEntry = { ...info, seq: errorSeq++, at: Date.now() };
-  const errors = [...state.errors, entry].slice(-MAX_ERRORS);
+  const same = state.errors.find((e) => e.code === info.code && e.msg === info.msg);
+  const entry: ErrorEntry = { ...info, seq: errorSeq++, at: Date.now(), count: (same?.count ?? 0) + 1 };
+  const errors = [...state.errors.filter((e) => e !== same), entry].slice(-MAX_ERRORS);
   return { ...state, errors };
 }
 

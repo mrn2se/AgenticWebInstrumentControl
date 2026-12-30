@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DeviceInfo, Event as ServerEvent } from "../proto/types";
-import { applyServerEvent, createInitialState } from "./state";
+import { applyServerEvent, createInitialState, dismissError, pushError } from "./state";
 
 const DEVICE: DeviceInfo = {
   id: "3-3.4.2",
@@ -66,5 +66,19 @@ describe("applyServerEvent", () => {
     const initial = createInitialState();
     const next = applyServerEvent(initial, { event: "acq.state", v: 1, stream: 7, state: "armed" });
     expect(next).toEqual(initial);
+  });
+});
+
+describe("repeated errors", () => {
+  it("are one entry with a count, moved to the end", () => {
+    let state = createInitialState();
+    for (const msg of ["a", "b", "a"]) state = pushError(state, { code: "x", msg });
+    expect(state.errors.map((e) => [e.msg, e.count])).toEqual([["b", 1], ["a", 2]]);
+  });
+
+  it("start over once dismissed", () => {
+    let state = pushError(createInitialState(), { code: "x", msg: "a" });
+    state = dismissError(state, state.errors[0]!.seq);
+    expect(pushError(state, { code: "x", msg: "a" }).errors[0]!.count).toBe(1);
   });
 });

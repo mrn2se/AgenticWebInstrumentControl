@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { layoutAnnotations, levelRowBand, type AnnotationBoxInput } from "./annotation-layout";
+import { layoutAnnotations, levelRowBand, type AnnotationBoxInput, mergeNarrowBoxes } from "./annotation-layout";
 
 const viewport = { t0: 0, t1: 10 };
 
@@ -96,5 +96,18 @@ describe("levelRowBand", () => {
   it("never produces a negative-height lane even if bottom < top", () => {
     const band = levelRowBand(0, 50, 10);
     expect(band.bottom - band.top).toBe(0);
+  });
+});
+
+describe("mergeNarrowBoxes", () => {
+  const box = (x0: number, x1: number, level = 1) => ({ x0, x1, level, label: "A", showLabel: false });
+
+  it("joins neighbours of one level and keeps readable boxes", () => {
+    const merged = mergeNarrowBoxes([box(0, 1), box(1.5, 2.5), box(3, 4), box(1, 2, 2), box(5, 60)], 4);
+    expect(merged.map((b) => [b.x0, b.x1, b.level])).toEqual([[0, 4, 1], [1, 2, 2], [5, 60, 1]]);
+  });
+
+  it("keeps separate bursts apart", () => {
+    expect(mergeNarrowBoxes([box(0, 1), box(50, 51)], 4)).toHaveLength(2);
   });
 });

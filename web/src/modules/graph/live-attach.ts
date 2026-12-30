@@ -33,3 +33,19 @@ export function pickRecordingToAttach(
 export function startedItsOwnRecording(attached: RecordingSummary | undefined): boolean {
   return attached === undefined;
 }
+
+/**
+ * Whether the recording this page has open, number `rec` started at
+ * `startedMs`, is no longer in the server's list: another client deleted it,
+ * or the server restarted. Numbers begin again at 1 then, so the number alone
+ * does not say: a page left open took somebody else's new recording for its
+ * own and deleted it on the next Start.
+ */
+export function recordingIsGone(
+  recordings: readonly RecordingSummary[],
+  rec: number,
+  startedMs: number | null,
+): boolean {
+  const found = recordings.find((r) => r.rec === rec);
+  return found === undefined || (found.started_ms ?? null) !== startedMs;
+}

@@ -62,6 +62,10 @@ pub struct RecordingSummary {
     /// `raw_bytes / bytes`. `1.0` for an empty recording.
     pub ratio: f64,
     pub state: RecordingState,
+    /// When it started, Unix ms. Recording numbers begin again at 1 when the
+    /// server restarts; number and start time together name one recording.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub started_ms: Option<u64>,
     /// Set when `state` is `error` (SPEC §3.4's `rec.state` event carries
     /// the same field; a client polling `rec.list` after missing that event
     /// still finds out why).
@@ -260,6 +264,7 @@ mod tests {
                 bytes: 181_520,
                 ratio: 225.9,
                 state: RecordingState::Recording,
+                started_ms: Some(1_767_100_000_000),
                 msg: None,
                 gaps: vec![],
             }],
