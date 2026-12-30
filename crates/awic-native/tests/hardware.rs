@@ -45,7 +45,13 @@ use awic_native::FirmwareResolver;
 const BUS: u8 = 3;
 const PORT_PATH: [u8; 4] = [3, 4, 1, 1];
 
+/// `AWIC_TEST_LOGIC_PORT=3-4.3` overrides [`BUS`]/[`PORT_PATH`].
 fn logic_id() -> DeviceId {
+    if let Ok(path) = std::env::var("AWIC_TEST_LOGIC_PORT") {
+        let (bus, ports) = path.split_once('-').expect("bus-port.port...");
+        let ports = ports.split('.').map(|p| p.parse().expect("port number"));
+        return DeviceId::new(bus.parse().expect("bus number"), ports.collect(), 0, 0);
+    }
     // vid/pid are placeholders here — `DeviceId`'s identity is the bus path
     // only (SPECIFICATION.md §2.3), and `prepare()` fills in the real ones
     // once it has actually enumerated the device.
@@ -152,7 +158,7 @@ async fn capture_ladder_across_the_firmware_rate_change_lag() {
     let mut instrument = new_instrument();
     instrument.prepare().await.expect("prepare() must succeed");
     assert_eq!(instrument.id().bus, BUS);
-    assert_eq!(instrument.id().port_path, PORT_PATH.to_vec());
+    assert_eq!(instrument.id().port_path, logic_id().port_path);
     let (fw, revid) = instrument.firmware_info().expect("ready after prepare()");
     eprintln!("firmware {fw:?}, revid {revid}");
 
@@ -700,4 +706,52 @@ async fn a_short_capture_at_the_top_rate_delivers_every_sample() {
         assert!(!stats.stalled, "stalled on a {samples}-sample capture");
         assert_eq!(received.len() as u64, samples);
     }
+}
+
+/// Drives a static level pattern on D0-D4 by running
+/// `$AWIC_TEST_PATTERN_CMD <0..=31>`; the levels must stay after it exits.
+fn set_pattern(pattern: u8) {
+    let cmd = std::env::var("AWIC_TEST_PATTERN_CMD").expect("AWIC_TEST_PATTERN_CMD must be set");
+    let status = std::process::Command::new(&cmd)
+        .arg(pattern.to_string())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap_or_else(|e| panic!("{cmd}: {e}"));
+    assert!(status.success(), "{cmd} {pattern}: {status}");
+}
+
+/// A capture must not begin with samples from the end of the previous one.
+/// The level pattern changes between captures, so an old sample is
+/// recognisable. Before the driver waited for the device to go idle, a
+/// capture after a primed one began with 1536 or 2048 old samples.
+#[tokio::test]
+#[ignore = "needs the real fx2lafw logic analyzer (AWIC_TEST_LOGIC_PORT) and a board driving D0-D4 (AWIC_TEST_PATTERN_CMD)"]
+async fn a_capture_never_begins_with_samples_of_the_previous_one() {
+    let mut instrument = new_instrument();
+    instrument.prepare().await.expect("prepare");
+    let mut failures = Vec::new();
+    let mut pattern = 0u8;
+    for (first, second) in [
+        (4_000_000, 8_000_000),
+        (1_000_000, 200_000),
+        (1_000_000, 1_000_000),
+        (200_000, 200_000),
+        (20_000, 1_000_000),
+        (16_000_000, 16_000_000),
+    ] {
+        for _ in 0..4 {
+            for rate_hz in [first, second] {
+                pattern = pattern % 30 + 1;
+                set_pattern(pattern);
+                let samples = (rate_hz / 20).max(4096);
+                let (received, stats, _) = capture(&mut instrument, rate_hz, samples).await;
+                assert_eq!(received.len() as u64, samples);
+                let old = received.iter().filter(|&&s| s & 0x1f != pattern).count();
+                if old > 0 {
+                    failures.push(format!("{rate_hz} Hz primed={}: {old}", stats.primed));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "old samples: {failures:#?}");
 }

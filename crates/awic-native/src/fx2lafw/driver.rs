@@ -61,6 +61,11 @@ const MIN_STALL_TIMEOUT: Duration = Duration::from_secs(1);
 const STALL_BUFFERS: u32 = 10;
 /// Bound on draining cancelled transfers; they normally complete at once.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Packets the FX2 buffers for the bulk endpoint (quad buffering).
+const FIFO_PACKETS: u64 = 4;
+/// Added to the computed time the device needs to go idle: USB and timer
+/// latency, and the firmware's own poll loop.
+const IDLE_MARGIN: Duration = Duration::from_millis(2);
 /// `stop()` waits this long for the acquisition task, then aborts it.
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// Captures shorter than this are not rate-checked: over a few ms, USB
@@ -118,6 +123,23 @@ fn preflight(previous: &AcquisitionStats, rate_changed: bool) -> Preflight {
     } else {
         Preflight::Nothing
     }
+}
+
+/// How long the device keeps sampling after the host stopped reading.
+///
+/// There is no stop command: the firmware samples until its FIFO is full, and
+/// only then discards the FIFO and is ready for a clean start. A `CMD_START`
+/// that arrives earlier makes it wait for "FIFO full" first. The host's reads
+/// keep the FIFO from filling, so it waits for that whole acquisition, which
+/// runs at the *old* rate, and then skips the discard: the last
+/// [`FIFO_PACKETS`] packets stay and become the first samples of the next
+/// acquisition, however much later that is. So every start waits this long
+/// after the previous acquisition, priming included.
+fn idle_after(rate_hz: u64, max_packet_size: usize) -> Duration {
+    let fill = Duration::from_secs_f64(
+        (FIFO_PACKETS * max_packet_size as u64) as f64 / rate_hz.max(1) as f64,
+    );
+    fill + fill / 4 + IDLE_MARGIN
 }
 
 /// Samples per second actually delivered between the first and the last
@@ -231,6 +253,11 @@ pub struct Fx2lafwInstrument {
     ///   2M  -> 20k: first capture already correct
     /// ```
     ///
+    /// The cause was found later: the device was still sampling when the new
+    /// start arrived — see [`idle_after`], which starts now wait for. Priming
+    /// stays as the check that the device starts at all, and for a rate the
+    /// hardware ran at before this process.
+    ///
     /// Re-uploading the firmware does not cure it — that was tried, and gave
     /// 459 kHz for a requested 1 MHz: a CPUCS soft reset restarts the 8051
     /// but does not clear the FX2's clock/GPIF configuration. So `start()`
@@ -240,6 +267,9 @@ pub struct Fx2lafwInstrument {
     /// clock the rates use or what ran before this process, at the cost of
     /// one USB packet (~26 ms at worst, 512 B at 20 kHz).
     last_rate_hz: Option<u64>,
+    /// When the device will have gone idle after the last acquisition — see
+    /// [`idle_after`].
+    idle_at: Arc<Mutex<Option<Instant>>>,
 }
 
 impl Fx2lafwInstrument {
@@ -259,6 +289,7 @@ impl Fx2lafwInstrument {
             task: None,
             stats: Arc::new(Mutex::new(AcquisitionStats::default())),
             last_rate_hz: None,
+            idle_at: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -282,6 +313,7 @@ impl Fx2lafwInstrument {
     /// means it sent nothing within the stall floor. Bounded either way.
     async fn prime(&self, rate_hz: u64) -> Result<bool> {
         let ready = self.ready()?;
+        self.wait_idle().await;
         send_start(&ready.device, protocol::start_command(rate_hz)?).await?;
         let mut endpoint = ready
             .interface
@@ -296,7 +328,22 @@ impl Fx2lafwInstrument {
         }
         endpoint.cancel_all();
         drain(&mut endpoint).await;
+        self.set_idle_after(rate_hz, ready.max_packet_size);
         Ok(started)
+    }
+
+    /// Waits until the device has stopped sampling after the previous
+    /// acquisition — see [`idle_after`].
+    async fn wait_idle(&self) {
+        let idle_at = *self.idle_at.lock().expect("idle mutex poisoned");
+        if let Some(at) = idle_at {
+            tokio::time::sleep_until(at.into()).await;
+        }
+    }
+
+    fn set_idle_after(&self, rate_hz: u64, max_packet_size: usize) {
+        *self.idle_at.lock().expect("idle mutex poisoned") =
+            Some(Instant::now() + idle_after(rate_hz, max_packet_size));
     }
 
     fn ready(&self) -> Result<&ReadyState> {
@@ -631,6 +678,7 @@ impl Instrument for Fx2lafwInstrument {
         let start_cmd = protocol::start_command(cfg.rate_hz).map_err(CoreError::from)?;
         {
             let ready = self.ready().map_err(CoreError::from)?;
+            self.wait_idle().await;
             send_start(&ready.device, start_cmd)
                 .await
                 .map_err(CoreError::from)?;
@@ -667,6 +715,8 @@ impl Instrument for Fx2lafwInstrument {
             ..Default::default()
         };
         let restart_stats = stats.clone();
+        let idle_at = self.idle_at.clone();
+        let idle_after = idle_after(rate_hz, ready.max_packet_size);
 
         let handle = tokio::spawn(async move {
             tracing::debug!(
@@ -840,6 +890,7 @@ impl Instrument for Fx2lafwInstrument {
 
             endpoint.cancel_all();
             drain(&mut endpoint).await;
+            *idle_at.lock().expect("idle mutex poisoned") = Some(Instant::now() + idle_after);
 
             let measured =
                 first_data.and_then(|first| measured_rate(first, last_data, produced_after_first));
@@ -886,6 +937,9 @@ impl Instrument for Fx2lafwInstrument {
                 // remove — so there is no path where it does.
                 tracing::error!(device = %self.id, "acquisition task ignored cancellation; aborting it");
                 task.abort();
+                if let (Some(rate_hz), State::Ready(ready)) = (self.last_rate_hz, &self.state) {
+                    self.set_idle_after(rate_hz, ready.max_packet_size);
+                }
             }
         }
         Ok(())
@@ -945,6 +999,16 @@ mod tests {
         assert_eq!(preflight(&ended(true, 2_112_000), false), Preflight::Reset);
         // Even when the rate changes too: the reset comes first.
         assert_eq!(preflight(&ended(true, 1), true), Preflight::Reset);
+    }
+
+    #[test]
+    fn idle_wait_covers_a_full_fifo() {
+        for rate_hz in protocol::sustained_rates_hz() {
+            let fill = Duration::from_secs_f64(2048.0 / rate_hz as f64);
+            let wait = idle_after(rate_hz, 512);
+            assert!(wait >= fill + IDLE_MARGIN, "{rate_hz} Hz: {wait:?}");
+            assert!(wait <= fill * 2 + IDLE_MARGIN, "{rate_hz} Hz: {wait:?}");
+        }
     }
 
     #[test]
