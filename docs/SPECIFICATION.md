@@ -1613,7 +1613,10 @@ SOUR:OUTP ON                   planned
   `ERR <code>,"<message>"` instead (still queued) — and a failed `ACQ:STAR` or `REC:STAR` too,
   the two setters that answer on success, since a client reads after those as well. Other
   failed setters stay silent either way, so a client that doesn't read after a setter cannot
-  desynchronize.
+  desynchronize. `*RST` switches this off again.
+- **A command that cannot be parsed ends its line**: an unknown header, or a malformed parameter.
+  The commands before it run, those after it do not, since the compound path rule may make them
+  depend on it. It answers like any other failed command.
 - **No bulk sample data over SCPI**, for the same reason as §8.3 — `ACQ:STAR` yields a handle.
   `EXP:` commands that write files are planned (§10). Dumping 2 MB into a line-oriented socket is a denial of service
   against the client.
