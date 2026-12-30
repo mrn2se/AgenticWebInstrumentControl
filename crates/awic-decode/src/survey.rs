@@ -731,7 +731,10 @@ impl Surveyor {
         // data line, so CS is looked for first. A driver may also release CS
         // long after the last clock edge (57-93 us at 1 MHz on the bench):
         // then every stretch it is asserted must hold a burst, and little
-        // else. A line of nothing but glitches selects no chip.
+        // else. A line of nothing but glitches selects no chip. Of several
+        // that fit, the one asserted for the shortest time: a line that
+        // pulses once in many transfers "holds" them all too, but only the
+        // chip select ends with each.
         let cs = (0..self.lanes.len())
             .filter(|&k| k != i && !claimed[k] && channels[k].activity != Activity::GlitchesOnly)
             .filter_map(|k| {
@@ -749,13 +752,18 @@ impl Surveyor {
                 if !closely && !p.frames_clock(active_high, span) {
                     return None;
                 }
+                let asserted_samples = if active_high {
+                    lane.high_samples
+                } else {
+                    span.saturating_sub(lane.high_samples)
+                };
                 (total > 0 && asserted as f64 >= SPI_MIN_CS_SHARE * total as f64).then_some((
-                    asserted,
+                    asserted_samples,
                     k,
                     active_high,
                 ))
             })
-            .max();
+            .min();
         let cs_active_high = cs.is_some_and(|c| c.2);
         let cs = cs.map(|c| c.1);
 
@@ -1271,6 +1279,45 @@ mod tests {
             "{:?}",
             survey.guesses
         );
+    }
+
+    /// An alarm line that pulses once every several transfers rests at the level
+    /// the clock runs under, so each of its long rests holds bursts just as a
+    /// chip select's assertion does. It was taken for CS on the RP2350 bench,
+    /// having the higher bit number; the real one was released late, 80 us
+    /// after the last clock edge.
+    #[test]
+    fn a_line_pulsing_now_and_then_is_no_chip_select() {
+        for (cs, alarm) in [(4, 7), (7, 4)] {
+            let mut w = Wave::default();
+            for n in 0..200u64 {
+                let start = 1_000 + n * 20_000;
+                let mut t = start;
+                w.set(t, cs, false);
+                t += 80;
+                spi_transfer(
+                    &mut w,
+                    &mut t,
+                    (0, 1, 2, None),
+                    0,
+                    5,
+                    1,
+                    &[(0xA5, 0x3C), (0x55, 0x81)],
+                );
+                w.set(t + 80, cs, true);
+                if n % 40 == 39 {
+                    w.set(start + 3_000, alarm, true);
+                    w.set(start + 3_400, alarm, false);
+                }
+            }
+            let t = w.packed(1 << cs);
+            let (spi, survey) = spi_guess(&t, 1_000 + 200 * 20_000);
+            assert!(
+                matches!(&spi, Some(Guess::Spi { clk: 0, cs: Some(found), cs_active_high: false, .. }) if *found == cs),
+                "CS on {cs}, alarm on {alarm}: {:?}",
+                survey.guesses
+            );
+        }
     }
 
     /// The live bench, at 1 MHz: I²C on SCL=6/SDA=4 in four transactions

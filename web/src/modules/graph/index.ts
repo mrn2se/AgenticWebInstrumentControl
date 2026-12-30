@@ -50,7 +50,8 @@ import { collisionNote, deviceDisplayLabel } from "./device-label";
 import { buildLayout, controlFromRecChannel, type AnalogChannelSettings } from "./panel-layout";
 import { coarseSpan, FrameSpanPlacer, frameToTraces, type PlacedFrame, streamRedrawDelayMs, TraceAccumulator, type TraceContext } from "./traces";
 import { identityCalibration } from "./scale";
-import { cursorReadout } from "./cursors";
+import { CursorOverlay } from "./cursor-overlay";
+import { cursorReadout, cursorTime } from "./cursors";
 import { formatSampleRate, formatSiDuration, formatSiFrequency } from "../../format";
 import {
   addMeasurementStatus,
@@ -212,6 +213,7 @@ class GraphModule extends AwicModule {
   private gapBannerEl!: HTMLElement;
   private plotHintEl!: HTMLElement;
   private coverageOverlay!: CoverageOverlay;
+  private cursorOverlay!: CursorOverlay;
   /** The range on screen, as last shown in View start/end; `null` on a freshly mounted plot. */
   private viewRange: TimeRange | null = null;
   /** What the Live traces on the plot cover. */
@@ -249,6 +251,7 @@ class GraphModule extends AwicModule {
   private triggerChannelEl!: HTMLSelectElement;
   private triggerSlopeEl!: HTMLSelectElement;
   private triggerLevelEl!: HTMLInputElement;
+  private triggerLevelLabelEl!: HTMLElement;
   private triggerHintEl!: HTMLElement;
   private rendererSelectEl!: HTMLSelectElement;
   private rendererNoticeEl!: HTMLElement;
@@ -506,7 +509,7 @@ class GraphModule extends AwicModule {
                   <option value="falling">Falling</option>
                 </select>
               </label>
-              <label class="${LABEL}">Level (V) <input id="trigger-level" type="number" step="0.1" value="0" class="${NUMBER_INPUT}" /></label>
+              <label id="trigger-level-label" class="${LABEL}">Level (V) <input id="trigger-level" type="number" step="0.1" value="0" class="${NUMBER_INPUT}" /></label>
             </div>
             <span id="trigger-hint" class="${HINT}"></span>
           </div>
@@ -536,8 +539,8 @@ class GraphModule extends AwicModule {
             </div>
             <span id="renderer-notice" class="${HINT}"></span>
             <div class="${POPOVER_ROW}">
-              <label class="${LABEL}">Cursor A (s) <input id="cursor-a" type="number" step="any" value="0" class="${NUMBER_INPUT}" /></label>
-              <label class="${LABEL}">Cursor B (s) <input id="cursor-b" type="number" step="any" value="0" class="${NUMBER_INPUT}" /></label>
+              <label class="${LABEL}">Cursor A (s) <input id="cursor-a" type="number" step="any" class="${NUMBER_INPUT}" /></label>
+              <label class="${LABEL}">Cursor B (s) <input id="cursor-b" type="number" step="any" class="${NUMBER_INPUT}" /></label>
             </div>
             <span id="cursor-readout" class="${HINT}"></span>
             <div class="${POPOVER_ROW}">
@@ -563,6 +566,7 @@ class GraphModule extends AwicModule {
         <div class="relative min-h-0 min-w-0 flex-1">
           <div id="plot" class="plot absolute inset-0 overflow-hidden bg-awic-bg [&>*]:h-full [&>*]:w-full"></div>
           <p id="plot-hint" class="pointer-events-none absolute inset-0 m-0 flex items-center justify-center p-6 text-center text-sm text-awic-fg-muted"></p>
+          <div id="plot-cursors" aria-hidden="true" class="pointer-events-none absolute inset-0 overflow-hidden"></div>
           <div id="plot-coverage" aria-hidden="true" class="pointer-events-none absolute inset-0 overflow-hidden"></div>
           <div id="gap-banner" class="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 rounded-md bg-awic-danger-bg px-2 py-1 text-xs text-awic-danger empty:hidden"></div>
         </div>
@@ -675,6 +679,7 @@ class GraphModule extends AwicModule {
     this.gapBannerEl = this.requireEl("#gap-banner");
     this.plotHintEl = this.requireEl("#plot-hint");
     this.coverageOverlay = new CoverageOverlay(this.requireEl("#plot-coverage"));
+    this.cursorOverlay = new CursorOverlay(this.requireEl("#plot-cursors"));
 
     this.channelsPopoverBtn = this.requireEl("#popover-channels-btn");
     this.channelsPopoverPanel = this.requireEl("#popover-channels-panel");
@@ -696,6 +701,7 @@ class GraphModule extends AwicModule {
     this.triggerChannelEl = this.requireEl("#trigger-channel");
     this.triggerSlopeEl = this.requireEl("#trigger-slope");
     this.triggerLevelEl = this.requireEl("#trigger-level");
+    this.triggerLevelLabelEl = this.requireEl("#trigger-level-label");
     this.triggerHintEl = this.requireEl("#trigger-hint");
     this.rendererSelectEl = this.requireEl("#renderer");
     this.rendererNoticeEl = this.requireEl("#renderer-notice");
@@ -1139,9 +1145,10 @@ class GraphModule extends AwicModule {
 
   /** Keeps the trigger level on the signal last captured until the user sets one (`defaultTriggerLevel`). */
   private updateDefaultTriggerLevel(): void {
-    if (this.triggerLevelSet) return;
     const state = this.channelState.find((c) => c.control.channel === this.triggerForm.channel);
     const analog = state !== undefined && isAnalogControl(state.control);
+    this.triggerLevelLabelEl.hidden = !analog; // a digital line has edges, no volts
+    if (this.triggerLevelSet) return;
     const seen = this.captureIsOfSelectedDevice() ? analogExtremes(this.streamTraces.current(), this.triggerForm.channel) : null;
     const level = analog ? defaultTriggerLevel(state.rangeV, seen) : 0;
     this.triggerForm = { ...this.triggerForm, level };
@@ -1436,6 +1443,8 @@ class GraphModule extends AwicModule {
     });
     const margin = this.renderer?.id === "plotly" ? PLOTLY_MARGIN : { l: 0, r: 0 };
     this.coverageOverlay.setInsets(margin.l, margin.r);
+    this.cursorOverlay.setInsets(margin.l, margin.r);
+    this.renderCursorLines();
     this.coverageOverlay.render({
       ...found,
       view: this.viewRange,
@@ -2506,9 +2515,18 @@ class GraphModule extends AwicModule {
   // Cursors & viewport (SPEC §5: two time cursors showing Δt and 1/Δt)
   // ---------------------------------------------------------------------
 
+  private renderCursorLines(): void {
+    this.cursorOverlay.render([cursorTime(this.cursorAEl.value), cursorTime(this.cursorBEl.value)], this.viewRange);
+  }
+
   private renderCursorReadout(): void {
-    const a = Number(this.cursorAEl.value) || 0;
-    const b = Number(this.cursorBEl.value) || 0;
+    const a = cursorTime(this.cursorAEl.value);
+    const b = cursorTime(this.cursorBEl.value);
+    this.renderCursorLines();
+    if (a === null || b === null) {
+      this.cursorReadoutEl.textContent = "Set both cursors to see the time between them.";
+      return;
+    }
     const readout = cursorReadout({ a, b });
     this.cursorReadoutEl.textContent =
       readout.frequencyHz === null

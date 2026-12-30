@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildPlotlyLayout, panelIndex, relayoutTimeRange, tracesToPlotlyData, xAxisRef, yAxisRef } from "./plotly-mapping";
+import { PLOTLY_MARGIN, buildPlotlyLayout, panelIndex, relayoutTimeRange, tracesToPlotlyData, xAxisRef, yAxisRef } from "./plotly-mapping";
 import type { Layout, TraceSet } from "./types";
 
 describe("panelIndex / axis refs", () => {
@@ -125,6 +125,12 @@ describe("buildPlotlyLayout", () => {
     const layout = buildPlotlyLayout({ panels: [] } as unknown as Parameters<typeof buildPlotlyLayout>[0], null);
     expect(layout.height).toBeUndefined();
     expect(layout.autosize).toBe(true);
+  });
+
+  it("shows no legend, which would widen the margin the graph's overlays are placed by", () => {
+    const layout = buildPlotlyLayout({ panels: [{ kind: "digital", channel: 0, label: "D0", lane: 0 }] }, null);
+    expect(layout.showlegend).toBe(false);
+    expect(layout.margin).toEqual(PLOTLY_MARGIN);
   });
 
   // SPEC §5.2: a range setting is a ± full-scale range, so a lane spans twice

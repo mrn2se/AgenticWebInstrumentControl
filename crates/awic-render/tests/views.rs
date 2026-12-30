@@ -912,3 +912,84 @@ fn text_node(svg: &str, content: &str) -> Option<TextNode> {
         y: attr("y")?,
     })
 }
+
+/// Every `<text>` of the picture as `(text, x0, x1, y0, y1)`, its width
+/// estimated from the font size.
+fn text_boxes(svg: &str) -> Vec<(String, f64, f64, f64, f64)> {
+    let attr = |tag: &str, name: &str| {
+        let from = tag.find(&format!(" {name}=\"")).unwrap() + name.len() + 3;
+        tag[from..].split('"').next().unwrap().to_string()
+    };
+    svg.split("<text")
+        .skip(1)
+        .map(|rest| {
+            let (tag, body) = rest.split_once('>').unwrap();
+            let text = body.split('<').next().unwrap().to_string();
+            let [x, y, size] =
+                ["x", "y", "font-size"].map(|a| attr(tag, a).parse::<f64>().unwrap());
+            let width = 0.55 * size * text.chars().count() as f64;
+            let x0 = match attr(tag, "text-anchor").as_str() {
+                "middle" => x - width / 2.0,
+                "end" => x - width,
+                _ => x,
+            };
+            (text, x0, x0 + width, y - 0.8 * size, y + 0.2 * size)
+        })
+        .collect()
+}
+
+/// The width and height of the opening were written over each other and over
+/// the threshold's label, and off the right edge when the opening was there.
+#[test]
+fn the_labels_of_an_eye_neither_overlap_nor_leave_the_picture() {
+    let digital = |level: &dyn Fn(usize) -> bool| {
+        let packed: Vec<u8> = (0..40_000).map(|i| u8::from(level(i))).collect();
+        Capture {
+            id: CaptureId::new(),
+            meta: meta(vec![0], 1_000_000, Encoding::PackedDigital),
+            data: CaptureData::Digital {
+                transitions: awic_core::capture_store::derive_transitions(&packed),
+                packed,
+            },
+        }
+    };
+    let mut captures = vec![
+        analog_cal(40),
+        digital(&|i| (0x2D3 >> ((i / 9) % 11)) & 1 == 1),
+    ];
+    for high in [2, 5, 10, 15, 18] {
+        captures.push(digital(&|i| i % 20 < high));
+    }
+    for (n, capture) in captures.iter().enumerate() {
+        let view = render(
+            capture,
+            &ViewRequest {
+                mode: ViewMode::Eye,
+                channels: vec![0],
+                ..Default::default()
+            },
+        )
+        .expect("should render");
+        let boxes = text_boxes(&view.svg);
+        assert!(
+            boxes.iter().any(|b| b.0.starts_with("width ")),
+            "{n}: {boxes:?}"
+        );
+        if n > 0 {
+            assert!(
+                boxes.iter().any(|b| b.0 == "threshold 0.5"),
+                "{n}: {boxes:?}"
+            );
+        }
+        for (i, a) in boxes.iter().enumerate() {
+            assert!(
+                a.1 >= 0.0 && a.2 <= f64::from(view.width),
+                "{n}: {a:?} leaves the picture"
+            );
+            for b in &boxes[i + 1..] {
+                let apart = a.2 <= b.1 || b.2 <= a.1 || a.4 <= b.3 || b.4 <= a.3;
+                assert!(apart, "{n}: {a:?} over {b:?}");
+            }
+        }
+    }
+}

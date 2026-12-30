@@ -195,6 +195,9 @@ pub(crate) fn draw(
     }
 }
 
+/// Room for a label like `height 3.18 V` at 10 px.
+const LABEL_ROOM: f64 = 90.0;
+
 /// The folded eye.
 pub(crate) fn draw_eye(
     request: &ViewRequest,
@@ -227,6 +230,8 @@ pub(crate) fn draw_eye(
     for k in 0..=4 {
         let t = total_ui * f64::from(k) / 4.0;
         let x = M_LEFT + f64::from(k) / 4.0 * plot_w;
+        // Centred, the last one ran off the picture.
+        let anchor = if k == 4 { Anchor::End } else { Anchor::Middle };
         svg.line(x, M_TOP, x, M_TOP + plot_h, theme::GRID, 1.0);
         svg.text(
             x,
@@ -234,10 +239,15 @@ pub(crate) fn draw_eye(
             &si(t, "s"),
             theme::MUTED,
             10.0,
-            Anchor::Middle,
+            anchor,
         );
     }
-    for v in ticks(analysis.y_lo, analysis.y_hi, 4) {
+    let levels = if unit.is_empty() {
+        vec![0.0, 1.0] // a digital lane has no level in between to name
+    } else {
+        ticks(analysis.y_lo, analysis.y_hi, 4)
+    };
+    for v in levels {
         let y = y_of(v);
         svg.line(M_LEFT, y, M_LEFT + plot_w, y, theme::GRID, 1.0);
         svg.text(
@@ -297,6 +307,9 @@ pub(crate) fn draw_eye(
     // opening to draw (B-74): the shading is the whole picture.
     let periodic = analysis.kind == EyeKind::Periodic;
     let threshold_y = y_of(analysis.threshold);
+    let phase = analysis.eye_phase.unwrap_or(0.5);
+    let centre_x = M_LEFT + phase * plot_w;
+    let right = M_LEFT + plot_w;
     if !periodic {
         svg.dashed(
             M_LEFT,
@@ -305,18 +318,28 @@ pub(crate) fn draw_eye(
             threshold_y,
             theme::AXIS,
         );
+        // Between a logic line's two levels, so neither `0` nor `1`.
+        let threshold_label = if unit.is_empty() {
+            format!("threshold {:.1}", analysis.threshold)
+        } else {
+            format!("threshold {}", si(analysis.threshold, unit))
+        };
+        // The opening has its labels at `centre_x`; this one keeps to the other side.
+        let (x, anchor) = if phase > 0.5 {
+            (M_LEFT + 4.0, Anchor::Start)
+        } else {
+            (right - 4.0, Anchor::End)
+        };
         svg.text(
-            M_LEFT + plot_w - 4.0,
+            x,
             threshold_y - 4.0,
-            &format!("threshold {}", level_label(analysis.threshold, unit)),
+            &threshold_label,
             theme::MUTED,
             9.0,
-            Anchor::End,
+            anchor,
         );
     }
 
-    let phase = analysis.eye_phase.unwrap_or(0.5);
-    let centre_x = M_LEFT + phase * plot_w;
     if let (Some(h), Some(w)) = (analysis.eye_height, analysis.eye_width_s) {
         let half_h = h / 2.0;
         let mid = (analysis.level_low + analysis.level_high) / 2.0;
@@ -326,23 +349,30 @@ pub(crate) fn draw_eye(
         // The opening, as a box a reader can compare against the shading.
         svg.line(centre_x, top, centre_x, bottom, theme::MARKER, 1.5);
         svg.line(
-            centre_x - half_w,
+            (centre_x - half_w).max(M_LEFT),
             (top + bottom) / 2.0,
-            centre_x + half_w,
+            (centre_x + half_w).min(right),
             (top + bottom) / 2.0,
             theme::MARKER,
             1.5,
         );
+        // Height near the top of its line, width at the middle of the other,
+        // both inside the plot.
+        let (x, anchor) = if centre_x > right - LABEL_ROOM {
+            (centre_x - 6.0, Anchor::End)
+        } else {
+            (centre_x + 6.0, Anchor::Start)
+        };
         svg.text(
-            centre_x + 6.0,
-            (top + bottom) / 2.0,
+            x,
+            top + 0.2 * (bottom - top),
             &format!("height {}", si(h, unit)),
             theme::MARKER,
             10.0,
-            Anchor::Start,
+            anchor,
         );
         svg.text(
-            centre_x,
+            centre_x.clamp(M_LEFT + LABEL_ROOM / 2.0, right - LABEL_ROOM / 2.0),
             (top + bottom) / 2.0 - 6.0,
             &format!("width {}", si(w, "s")),
             theme::MARKER,

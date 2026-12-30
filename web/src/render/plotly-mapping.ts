@@ -272,7 +272,9 @@ export function buildPlotlyLayout(
   const panels = layout.panels;
   const result: Record<string, unknown> = {
     grid: { rows: Math.max(panels.length, 1), columns: 1, pattern: "independent" },
-    showlegend: true,
+    // Each lane has its name on its axis, and a legend would widen the right
+    // margin beyond `PLOTLY_MARGIN`, which the graph's overlays rely on.
+    showlegend: false,
     // Size comes from the container (a definite CSS height), never from here:
     // a layout height would fight the container and reintroduce feedback.
     autosize: true,
